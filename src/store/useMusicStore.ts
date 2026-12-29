@@ -38,7 +38,8 @@ let noticeTimer: number | undefined;
 function syncIntegrations(
   track: Track | null,
   playing: boolean,
-  positionMs: number
+  positionMs: number,
+  volume?: number
 ) {
   if (!track) {
     invoke("integrations_clear_track").catch(() => {});
@@ -47,12 +48,15 @@ function syncIntegrations(
   const artist =
     track.artists.map((a) => a.name).join(", ") || "Неизвестный исполнитель";
   invoke("integrations_update_track", {
+    trackId: track.id,
     title: track.title,
     artist,
     album: track.album?.title ?? null,
     coverUrl: track.coverUrl ?? null,
+    liked: Boolean(track.liked),
     durationMs: track.durationMs,
     positionMs: Math.round(positionMs),
+    volume: volume ?? useMusicStore.getState().volume,
     playing,
   }).catch(() => {});
 }
@@ -262,7 +266,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       unlisteners.push(
         await listen<string>("media-control", (event) => {
           const act = event.payload;
-          if (act === "play-pause") {
+          if (act === "play-pause" || act === "toggle") {
             get().togglePlayPause();
           } else if (act === "play" && !get().isPlaying) {
             get().togglePlayPause();
@@ -272,10 +276,20 @@ export const useMusicStore = create<MusicState>((set, get) => ({
             get().playNext(false);
           } else if (act === "prev") {
             get().playPrev();
+          } else if (act === "like") {
+            const cur = get().selectedTrack;
+            if (cur) get().toggleLike(cur);
           } else if (act === "stop") {
             invoke("audio_stop").catch(() => {});
             set({ isPlaying: false });
             syncIntegrations(null, false, 0);
+          }
+        })
+      );
+      unlisteners.push(
+        await listen<number>("media-seek", (event) => {
+          if (typeof event.payload === "number") {
+            get().seek(event.payload);
           }
         })
       );
@@ -858,6 +872,10 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     } catch {
       // ignore
     }
+    const { selectedTrack, isPlaying, positionMs } = get();
+    if (selectedTrack) {
+      syncIntegrations(selectedTrack, isPlaying, positionMs, clamped);
+    }
   },
 
   toggleShuffle: () => set((s) => ({ shuffle: !s.shuffle })),
@@ -905,6 +923,10 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       get().showNotice(
         nextLiked ? "Добавлено в любимые треки" : "Удалено из любимых"
       );
+      const { selectedTrack, isPlaying, positionMs, volume } = get();
+      if (selectedTrack?.id === track.id) {
+        syncIntegrations(selectedTrack, isPlaying, positionMs, volume);
+      }
     } catch (e) {
       get().showNotice(`Ошибка лайка: ${String(e)}`);
     }

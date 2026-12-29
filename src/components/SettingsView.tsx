@@ -147,6 +147,17 @@ export function SettingsView() {
     limitMb: number;
   } | null>(null);
   const [discordStatus, setDiscordStatus] = useState("");
+  const [updateState, setUpdateState] = useState<{
+    checking: boolean;
+    error: string | null;
+    info: {
+      currentVersion: string;
+      latestVersion: string;
+      hasUpdate: boolean;
+      releaseUrl: string;
+      downloadUrl?: string | null;
+    } | null;
+  }>({ checking: false, error: null, info: null });
   const [themeNotice, setThemeNotice] = useState<string | null>(null);
   const [tokenInput, setTokenInput] = useState("");
   const [savedFlash, setSavedFlash] = useState(false);
@@ -1164,6 +1175,95 @@ export function SettingsView() {
                   Статус Discord RPC: {discordStatus}
                 </div>
               )}
+            </div>
+
+            <div className="av-surface space-y-2.5 p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[12px] font-medium">
+                    Обновления и мост Avero Browser
+                  </div>
+                  <div
+                    className="mt-0.5 text-[11px]"
+                    style={{ color: "var(--av-text-muted)" }}
+                  >
+                    Текущая версия: v{updateState.info?.currentVersion ?? "0.1.0"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={updateState.checking}
+                  onClick={() => {
+                    setUpdateState((s) => ({ ...s, checking: true, error: null }));
+                    invoke<{
+                      currentVersion: string;
+                      latestVersion: string;
+                      hasUpdate: boolean;
+                      releaseUrl: string;
+                      downloadUrl?: string | null;
+                    }>("check_for_updates")
+                      .then((info) =>
+                        setUpdateState({ checking: false, error: null, info })
+                      )
+                      .catch((e) =>
+                        setUpdateState((s) => ({
+                          ...s,
+                          checking: false,
+                          error: String(e),
+                        }))
+                      );
+                  }}
+                  className="av-btn h-7 px-2.5 text-[11px]"
+                >
+                  {updateState.checking
+                    ? "Проверка..."
+                    : "Проверить обновления"}
+                </button>
+              </div>
+              {updateState.error && (
+                <div
+                  className="text-[11px]"
+                  style={{ color: "var(--av-danger)" }}
+                >
+                  {updateState.error}
+                </div>
+              )}
+              {updateState.info && !updateState.error && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                  <span style={{ color: "var(--av-text-muted)" }}>
+                    {updateState.info.hasUpdate
+                      ? `Доступна новая версия v${updateState.info.latestVersion}`
+                      : `У вас установлена последняя версия (v${updateState.info.currentVersion})`}
+                  </span>
+                  {updateState.info.hasUpdate && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        invoke("open_release_url", {
+                          url:
+                            updateState.info?.downloadUrl ||
+                            updateState.info?.releaseUrl,
+                        }).catch(() => {})
+                      }
+                      className="av-btn-primary h-7 px-2.5 text-[11px]"
+                    >
+                      Скачать
+                    </button>
+                  )}
+                </div>
+              )}
+              <div
+                className="border-t pt-2 text-[11px] leading-relaxed"
+                style={{
+                  borderColor: "var(--av-border)",
+                  color: "var(--av-text-subtle)",
+                }}
+              >
+                Локальный мост для Avero Browser активен. Файл обнаружения:{" "}
+                <code className="text-[10.5px]">
+                  %LOCALAPPDATA%\Avero\music-bridge.json
+                </code>
+              </div>
             </div>
           </div>
         )}

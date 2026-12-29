@@ -26,6 +26,7 @@ use crate::core::models::{
 };
 use crate::core::provider::{MusicProvider, ProviderRegistry};
 use crate::downloads::{DownloadManager, DownloadedTrack};
+use crate::integrations::bridge::MusicBridgeManager;
 use crate::integrations::discord::DiscordRpcManager;
 use crate::integrations::smtc::SmtcManager;
 use crate::providers::yandex::YandexProvider;
@@ -43,6 +44,7 @@ pub struct AppState {
     pub cache: Arc<CacheManager>,
     pub smtc: Arc<SmtcManager>,
     pub discord: Arc<DiscordRpcManager>,
+    pub bridge: Arc<MusicBridgeManager>,
     pub http: reqwest::Client,
     pub last_zoom: Mutex<f64>,
 }
@@ -682,12 +684,15 @@ fn audio_list_devices() -> Vec<String> {
 #[allow(clippy::too_many_arguments)]
 fn integrations_update_track(
     state: State<'_, AppState>,
+    track_id: Option<String>,
     title: String,
     artist: String,
     album: Option<String>,
     cover_url: Option<String>,
+    liked: Option<bool>,
     duration_ms: u64,
     position_ms: u64,
+    volume: Option<f32>,
     playing: bool,
 ) {
     state.smtc.update_track(
@@ -700,12 +705,24 @@ fn integrations_update_track(
         playing,
     );
     state.discord.update_track(
+        title.clone(),
+        artist.clone(),
+        album.clone(),
+        cover_url.clone(),
+        duration_ms,
+        position_ms,
+        playing,
+    );
+    state.bridge.update_state(
+        track_id.unwrap_or_default(),
         title,
         artist,
         album,
         cover_url,
+        liked.unwrap_or(false),
         duration_ms,
         position_ms,
+        volume.unwrap_or(0.72),
         playing,
     );
 }
@@ -714,6 +731,98 @@ fn integrations_update_track(
 fn integrations_clear_track(state: State<'_, AppState>) {
     state.smtc.clear();
     state.discord.clear();
+    state.bridge.clear();
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateInfo {
+    current_version: String,
+    latest_version: String,
+    has_update: bool,
+    release_url: String,
+    download_url: Option<String>,
+    notes: Option<String>,
+}
+
+fn parse_semver(raw: &str) -> (u64, u64, u64) {
+    let cleaned = raw.trim().trim_start_matches(['v', 'V']);
+    let base = cleaned.split('-').next().unwrap_or(cleaned);
+    let mut parts = base.split('.');
+    let major = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    (major, minor, patch)
+}
+
+#[tauri::command]
+async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateInfo, String> {
+    const REPO_API: &str = "https://api.github.com/repos/pinesjopa-prog/AveroMusic/releases/latest";
+    const FALLBACK_URL: &str = "https://github.com/pinesjopa-prog/AveroMusic/releases/latest";
+
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let resp = state
+        .http
+        .get(REPO_API)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("Не удалось проверить обновления: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("GitHub API вернул HTTP {}", resp.status()));
+    }
+
+    let json: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Ошибка чтения ответа GitHub: {e}"))?;
+
+    let tag = json["tag_name"].as_str().unwrap_or(&current);
+    let latest_version = tag.trim().trim_start_matches(['v', 'V']).to_string();
+    let has_update = parse_semver(&latest_version) > parse_semver(&current);
+    let release_url = json["html_url"]
+        .as_str()
+        .unwrap_or(FALLBACK_URL)
+        .to_string();
+
+    let download_url = json["assets"].as_array().and_then(|assets| {
+        assets.iter().find_map(|asset| {
+            let name = asset["name"].as_str()?;
+            if name.to_ascii_lowercase().ends_with(".exe") {
+                asset["browser_download_url"].as_str().map(|s| s.to_string())
+            } else {
+                None
+            }
+        })
+    });
+
+    let notes = json["body"].as_str().map(|s| s.to_string());
+
+    Ok(UpdateInfo {
+        current_version: current,
+        latest_version,
+        has_update,
+        release_url,
+        download_url,
+        notes,
+    })
+}
+
+#[tauri::command]
+fn open_release_url(url: String) -> Result<(), String> {
+    const ALLOWED_PREFIX: &str = "https://github.com/pinesjopa-prog/AveroMusic/";
+    if !url.starts_with(ALLOWED_PREFIX) {
+        return Err("Недопустимый URL релиза".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .spawn()
+            .map_err(|e| format!("Не удалось открыть ссылку: {e}"))?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -928,6 +1037,7 @@ pub fn run() {
                 initial_integrations.discord_client_id,
                 initial_integrations.discord_rpc_enabled,
             ));
+            let bridge = Arc::new(MusicBridgeManager::start(app.handle().clone()));
 
             app.manage(AppState {
                 config,
@@ -939,6 +1049,7 @@ pub fn run() {
                 cache,
                 smtc,
                 discord,
+                bridge,
                 http,
                 last_zoom: Mutex::new(-1.0),
             });
@@ -1077,6 +1188,8 @@ pub fn run() {
             audio_list_devices,
             integrations_update_track,
             integrations_clear_track,
+            check_for_updates,
+            open_release_url,
             discord_get_status,
             extract_cover_accent,
             set_mini_player,

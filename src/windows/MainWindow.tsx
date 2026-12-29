@@ -422,6 +422,34 @@ export function MainWindow() {
   };
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
   const activeFullLyricRef = useRef<HTMLButtonElement | null>(null);
+  const [updateBanner, setUpdateBanner] = useState<{
+    latestVersion: string;
+    releaseUrl: string;
+    downloadUrl?: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      invoke<{
+        currentVersion: string;
+        latestVersion: string;
+        hasUpdate: boolean;
+        releaseUrl: string;
+        downloadUrl?: string | null;
+      }>("check_for_updates")
+        .then((info) => {
+          if (info.hasUpdate) {
+            setUpdateBanner({
+              latestVersion: info.latestVersion,
+              releaseUrl: info.releaseUrl,
+              downloadUrl: info.downloadUrl,
+            });
+          }
+        })
+        .catch(() => {});
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const downloadedIds = new Set(music.downloads.map((d) => d.track.id));
   const downloadingIds = new Set(music.downloadingIds);
@@ -884,6 +912,58 @@ export function MainWindow() {
           className={`flex min-w-0 flex-1 flex-col overflow-y-auto ${patternClass}`}
           style={{ padding: "var(--av-pad-y) var(--av-pad-x)" }}
         >
+          {updateBanner && (
+            <div
+              className="mb-3 flex flex-wrap items-center justify-between gap-2 border px-3 py-2 text-[12px]"
+              style={{
+                borderColor: "var(--av-accent)",
+                borderRadius: "var(--av-radius)",
+                background: "var(--av-accent-soft)",
+              }}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <Download
+                  className="h-3.5 w-3.5 shrink-0"
+                  style={{ color: "var(--av-accent)" }}
+                />
+                <span className="truncate font-medium">
+                  Доступна новая версия Avero Music v{updateBanner.latestVersion}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    invoke("open_release_url", {
+                      url: updateBanner.downloadUrl || updateBanner.releaseUrl,
+                    }).catch(() => {})
+                  }
+                  className="av-btn-primary h-7 px-2.5 text-[11px]"
+                >
+                  Скачать
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    invoke("open_release_url", {
+                      url: updateBanner.releaseUrl,
+                    }).catch(() => {})
+                  }
+                  className="av-btn h-7 px-2.5 text-[11px]"
+                >
+                  Что нового
+                </button>
+                <button
+                  type="button"
+                  aria-label="Скрыть уведомление об обновлении"
+                  onClick={() => setUpdateBanner(null)}
+                  className="av-icon-btn h-7 w-7"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
           {isSettings ? (
             <SettingsView />
           ) : !music.account && section !== "downloads" ? (
