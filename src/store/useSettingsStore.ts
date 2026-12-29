@@ -103,6 +103,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       audio: { ...current.audio, ...partial.audio },
       integrations: { ...current.integrations, ...partial.integrations },
     };
+    if (partial.appearance?.accentFromCover === false) {
+      set({ dynamicAccent: null });
+    }
     await get().updateSettings(next);
   },
 

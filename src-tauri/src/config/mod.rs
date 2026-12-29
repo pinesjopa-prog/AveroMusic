@@ -26,7 +26,7 @@ impl Default for AppearanceSettings {
         Self {
             theme: "apple-dark".to_string(),
             accent_color: "#fa2d48".to_string(),
-            accent_from_cover: true,
+            accent_from_cover: false,
             background_pattern: "none".to_string(),
             font_family: "system".to_string(),
             density: "compact".to_string(),

@@ -51,7 +51,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   appearance: {
     theme: "apple-dark",
     accentColor: "#fa2d48",
-    accentFromCover: true,
+    accentFromCover: false,
     backgroundPattern: "none",
     fontFamily: "system",
     density: "compact",
