@@ -82,6 +82,7 @@ impl Default for AudioSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct IntegrationSettings {
     pub discord_rpc_enabled: bool,
+    pub discord_client_id: String,
     pub minimize_to_tray: bool,
     pub global_hotkeys_enabled: bool,
 }
@@ -90,6 +91,7 @@ impl Default for IntegrationSettings {
     fn default() -> Self {
         Self {
             discord_rpc_enabled: true,
+            discord_client_id: "1322792488816906240".to_string(),
             minimize_to_tray: true,
             global_hotkeys_enabled: true,
         }

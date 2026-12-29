@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import {
   AlignLeft,
   ArrowLeft,
@@ -17,6 +18,7 @@ import {
   Minimize2,
   Music2,
   Pause,
+  PictureInPicture2,
   Play,
   Plus,
   Radio,
@@ -389,7 +391,17 @@ export function MainWindow() {
   );
   const [newPlaylistName, setNewPlaylistName] = useState("");
   const [lyricsFullscreen, setLyricsFullscreen] = useState(false);
+  const [miniMode, setMiniMode] = useState(false);
   const [scrubMs, setScrubMs] = useState<number | null>(null);
+
+  const toggleMiniMode = async (next: boolean) => {
+    setMiniMode(next);
+    try {
+      await invoke("set_mini_player", { enabled: next });
+    } catch {
+      // Ignore outside Tauri
+    }
+  };
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
   const activeFullLyricRef = useRef<HTMLButtonElement | null>(null);
 
@@ -467,6 +479,130 @@ export function MainWindow() {
       music.searchResult.albums.length > 0 ||
       music.searchResult.artists.length > 0 ||
       music.searchResult.playlists.length > 0);
+
+  if (miniMode) {
+    return (
+      <div
+        className="flex h-screen w-screen select-none flex-col justify-between overflow-hidden p-3"
+        style={{ background: "var(--av-player)", color: "var(--av-text)" }}
+      >
+        <div className="flex items-center gap-2.5">
+          <CoverThumb
+            src={music.selectedTrack?.coverUrl}
+            alt={music.selectedTrack?.title ?? ""}
+            sizeClass="h-11 w-11"
+            iconSizeClass="h-5 w-5"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[12.5px] font-semibold">
+              {music.selectedTrack?.title ?? "Ничего не выбрано"}
+            </div>
+            <div
+              className="truncate text-[11px]"
+              style={{ color: "var(--av-text-muted)" }}
+            >
+              {music.selectedTrack
+                ? artistsLabel(music.selectedTrack)
+                : "Avero Music"}
+            </div>
+          </div>
+          {music.selectedTrack && (
+            <button
+              type="button"
+              aria-label="Лайк"
+              onClick={() => music.toggleLike(music.selectedTrack!)}
+              className="av-icon-btn h-7 w-7 shrink-0"
+              style={{
+                color: music.selectedTrack.liked
+                  ? "var(--av-accent)"
+                  : "var(--av-text-subtle)",
+              }}
+            >
+              <Heart
+                className="h-3.5 w-3.5"
+                fill={music.selectedTrack.liked ? "currentColor" : "none"}
+              />
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="Развернуть"
+            title="Вернуться в полный режим"
+            onClick={() => toggleMiniMode(false)}
+            className="av-icon-btn h-7 w-7 shrink-0"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2.5 pt-2">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="Предыдущий"
+              onClick={music.playPrev}
+              className="av-icon-btn h-7 w-7"
+            >
+              <SkipBack className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={music.isPlaying ? "Пауза" : "Воспроизвести"}
+              onClick={music.togglePlayPause}
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-white"
+              style={{ background: "var(--av-accent)" }}
+            >
+              {music.isPlaying ? (
+                <Pause className="h-3 w-3 fill-current" />
+              ) : (
+                <Play className="h-3 w-3 translate-x-[0.5px] fill-current" />
+              )}
+            </button>
+            <button
+              type="button"
+              aria-label="Следующий"
+              onClick={() => music.playNext(false)}
+              className="av-icon-btn h-7 w-7"
+            >
+              <SkipForward className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <span
+            className="w-8 text-right text-[10px] tabular-nums"
+            style={{ color: "var(--av-text-subtle)" }}
+          >
+            {formatDuration(scrubMs ?? music.positionMs)}
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={Math.max(1, music.durationMs)}
+            value={Math.min(
+              scrubMs ?? music.positionMs,
+              Math.max(1, music.durationMs)
+            )}
+            onChange={(e) => setScrubMs(Number(e.target.value))}
+            onPointerUp={(e) => {
+              const val = Number((e.target as HTMLInputElement).value);
+              setScrubMs(null);
+              music.seek(val);
+            }}
+            className="h-1 flex-1 cursor-pointer appearance-none rounded-sm"
+            style={{
+              accentColor: "var(--av-accent)",
+              background: "var(--av-border-strong)",
+            }}
+          />
+          <span
+            className="w-8 text-[10px] tabular-nums"
+            style={{ color: "var(--av-text-subtle)" }}
+          >
+            {formatDuration(music.durationMs)}
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -1699,6 +1835,15 @@ export function MainWindow() {
             title="Очередь воспроизведения"
           >
             <ListOrdered className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label="Мини-плеер"
+            onClick={() => toggleMiniMode(true)}
+            className="av-icon-btn h-7 w-7"
+            title="Мини-плеер поверх окон"
+          >
+            <PictureInPicture2 className="h-3.5 w-3.5" />
           </button>
           <div className="flex items-center gap-1.5 pl-1.5">
             <Volume2

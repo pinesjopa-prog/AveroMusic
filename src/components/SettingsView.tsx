@@ -952,40 +952,60 @@ export function SettingsView() {
         )}
 
         {tab === "integrations" && (
-          <div
-            className="av-surface divide-y px-4 py-2"
-            style={{ borderColor: "var(--av-border)" }}
-          >
-            <p
-              className="py-2 text-[11.5px] leading-relaxed"
-              style={{ color: "var(--av-text-muted)" }}
+          <div className="space-y-4">
+            <div
+              className="av-surface divide-y px-4 py-2"
+              style={{ borderColor: "var(--av-border)" }}
             >
-              Системные интеграции Windows и Discord RPC подключаются на Этапе 5.
-            </p>
-            <Toggle
-              checked={integrations.discordRpcEnabled}
-              onChange={(v) =>
-                applyPatch({ integrations: { discordRpcEnabled: v } })
-              }
-              label="Discord RPC"
-              description="Показывать текущий трек в статусе Discord."
-            />
-            <Toggle
-              checked={integrations.minimizeToTray}
-              onChange={(v) =>
-                applyPatch({ integrations: { minimizeToTray: v } })
-              }
-              label="Сворачивать в трей"
-              description="Оставлять плеер работать при закрытии окна."
-            />
-            <Toggle
-              checked={integrations.globalHotkeysEnabled}
-              onChange={(v) =>
-                applyPatch({ integrations: { globalHotkeysEnabled: v } })
-              }
-              label="Глобальные горячие клавиши"
-              description="Управление воспроизведением из любого приложения."
-            />
+              <Toggle
+                checked={integrations.discordRpcEnabled}
+                onChange={(v) =>
+                  applyPatch({ integrations: { discordRpcEnabled: v } })
+                }
+                label="Discord RPC"
+                description="Показывать текущий трек, обложку и таймер в статусе Discord."
+              />
+              <Toggle
+                checked={integrations.minimizeToTray}
+                onChange={(v) =>
+                  applyPatch({ integrations: { minimizeToTray: v } })
+                }
+                label="Сворачивать в трей"
+                description="Оставлять плеер работать при закрытии окна."
+              />
+              <Toggle
+                checked={integrations.globalHotkeysEnabled}
+                onChange={(v) =>
+                  applyPatch({ integrations: { globalHotkeysEnabled: v } })
+                }
+                label="Глобальные горячие клавиши"
+                description="Media Play/Pause, Next, Prev и Ctrl+Alt+P / Right / Left."
+              />
+            </div>
+
+            <div className="av-surface p-4">
+              <div className="mb-1.5 text-[12px] font-medium">
+                Discord Application ID
+              </div>
+              <p
+                className="mb-2 text-[11px]"
+                style={{ color: "var(--av-text-muted)" }}
+              >
+                Можно оставить стандартный или указать свой ID из Discord
+                Developer Portal.
+              </p>
+              <input
+                type="text"
+                aria-label="Discord Application ID"
+                value={integrations.discordClientId ?? ""}
+                onChange={(e) =>
+                  applyPatch({
+                    integrations: { discordClientId: e.target.value },
+                  })
+                }
+                className="av-input w-full"
+              />
+            </div>
           </div>
         )}
       </div>

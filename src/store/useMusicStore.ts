@@ -34,6 +34,28 @@ function syncLikedFlags(tracks: Track[], likedTracks: Track[]): Track[] {
 
 let noticeTimer: number | undefined;
 
+function syncIntegrations(
+  track: Track | null,
+  playing: boolean,
+  positionMs: number
+) {
+  if (!track) {
+    invoke("integrations_clear_track").catch(() => {});
+    return;
+  }
+  const artist =
+    track.artists.map((a) => a.name).join(", ") || "Неизвестный исполнитель";
+  invoke("integrations_update_track", {
+    title: track.title,
+    artist,
+    album: track.album?.title ?? null,
+    coverUrl: track.coverUrl ?? null,
+    durationMs: track.durationMs,
+    positionMs: Math.round(positionMs),
+    playing,
+  }).catch(() => {});
+}
+
 interface MusicState {
   account: AccountInfo | null;
   authBusy: boolean;
@@ -230,6 +252,26 @@ export const useMusicStore = create<MusicState>((set, get) => ({
           });
         })
       );
+      unlisteners.push(
+        await listen<string>("media-control", (event) => {
+          const act = event.payload;
+          if (act === "play-pause") {
+            get().togglePlayPause();
+          } else if (act === "play" && !get().isPlaying) {
+            get().togglePlayPause();
+          } else if (act === "pause" && get().isPlaying) {
+            get().togglePlayPause();
+          } else if (act === "next") {
+            get().playNext(false);
+          } else if (act === "prev") {
+            get().playPrev();
+          } else if (act === "stop") {
+            invoke("audio_stop").catch(() => {});
+            set({ isPlaying: false });
+            syncIntegrations(null, false, 0);
+          }
+        })
+      );
     } catch {
       // Ignore outside Tauri
     }
@@ -263,6 +305,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     try {
       await invoke("audio_stop");
       await invoke("yandex_logout");
+      syncIntegrations(null, false, 0);
     } finally {
       set({
         account: null,
@@ -597,6 +640,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       });
       set({ selectedStream: stream, isBuffering: false, isPlaying: true });
       await invoke("audio_set_volume", { volume: get().volume });
+      syncIntegrations(track, true, 0);
     } catch (e) {
       set({
         playbackError: String(e),
@@ -636,9 +680,11 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     if (isPlaying) {
       await invoke("audio_pause");
       set({ isPlaying: false });
+      syncIntegrations(selectedTrack, false, get().positionMs);
     } else {
       await invoke("audio_resume");
       set({ isPlaying: true });
+      syncIntegrations(selectedTrack, true, get().positionMs);
     }
   },
 
@@ -711,6 +757,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     set({ positionMs: clamped, lastSeekAt: Date.now() });
     try {
       await invoke("audio_seek", { positionMs: Math.round(clamped) });
+      syncIntegrations(get().selectedTrack, get().isPlaying, clamped);
     } catch {
       // ignore
     }

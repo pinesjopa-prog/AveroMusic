@@ -34,6 +34,7 @@ export interface AudioSettings {
 
 export interface IntegrationSettings {
   discordRpcEnabled: boolean;
+  discordClientId: string;
   minimizeToTray: boolean;
   globalHotkeysEnabled: boolean;
 }
@@ -72,6 +73,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   integrations: {
     discordRpcEnabled: true,
+    discordClientId: "1322792488816906240",
     minimizeToTray: true,
     globalHotkeysEnabled: true,
   },

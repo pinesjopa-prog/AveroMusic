@@ -4,12 +4,16 @@ pub mod cache;
 pub mod config;
 pub mod core;
 pub mod downloads;
+pub mod integrations;
 pub mod providers;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use url::Url;
 
 use crate::audio::engine::{list_output_devices, AudioEngine};
@@ -22,6 +26,8 @@ use crate::core::models::{
 };
 use crate::core::provider::{MusicProvider, ProviderRegistry};
 use crate::downloads::{DownloadManager, DownloadedTrack};
+use crate::integrations::discord::DiscordRpcManager;
+use crate::integrations::smtc::SmtcManager;
 use crate::providers::yandex::YandexProvider;
 
 const YANDEX_OAUTH_URL: &str =
@@ -35,8 +41,44 @@ pub struct AppState {
     pub audio: Arc<AudioEngine>,
     pub downloads: Arc<DownloadManager>,
     pub cache: Arc<CacheManager>,
+    pub smtc: Arc<SmtcManager>,
+    pub discord: Arc<DiscordRpcManager>,
     pub http: reqwest::Client,
     pub last_zoom: Mutex<f64>,
+}
+
+fn sync_global_shortcuts(app: &AppHandle, enabled: bool) {
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    if !enabled {
+        return;
+    }
+
+    let bindings: [(Shortcut, &'static str); 6] = [
+        (Shortcut::new(None, Code::MediaPlayPause), "play-pause"),
+        (Shortcut::new(None, Code::MediaTrackNext), "next"),
+        (Shortcut::new(None, Code::MediaTrackPrevious), "prev"),
+        (
+            Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyP),
+            "play-pause",
+        ),
+        (
+            Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::ArrowRight),
+            "next",
+        ),
+        (
+            Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::ArrowLeft),
+            "prev",
+        ),
+    ];
+
+    for (shortcut, action) in bindings {
+        let _ = gs.on_shortcut(shortcut, move |app_handle, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                let _ = app_handle.emit("media-control", action);
+            }
+        });
+    }
 }
 
 fn compute_effective_zoom(logical_width: f64, ui_scale: f32, auto_scale: bool) -> f64 {
@@ -149,6 +191,13 @@ fn update_settings(
         .audio
         .set_output_device(saved.audio.output_device.clone());
     state.audio.set_normalize(saved.audio.normalize_volume);
+    state
+        .discord
+        .set_enabled(saved.integrations.discord_rpc_enabled);
+    state
+        .discord
+        .set_client_id(saved.integrations.discord_client_id.clone());
+    sync_global_shortcuts(&app, saved.integrations.global_hotkeys_enabled);
     apply_main_zoom(&app);
     app.emit("settings-updated", &saved)
         .map_err(|e| format!("Failed to emit settings-updated: {e}"))?;
@@ -167,6 +216,13 @@ fn reset_settings(app: AppHandle, state: State<'_, AppState>) -> Result<AppSetti
         .audio
         .set_output_device(saved.audio.output_device.clone());
     state.audio.set_normalize(saved.audio.normalize_volume);
+    state
+        .discord
+        .set_enabled(saved.integrations.discord_rpc_enabled);
+    state
+        .discord
+        .set_client_id(saved.integrations.discord_client_id.clone());
+    sync_global_shortcuts(&app, saved.integrations.global_hotkeys_enabled);
     apply_main_zoom(&app);
     app.emit("settings-updated", &saved)
         .map_err(|e| format!("Failed to emit settings-updated: {e}"))?;
@@ -618,9 +674,69 @@ fn audio_list_devices() -> Vec<String> {
     list_output_devices()
 }
 
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn integrations_update_track(
+    state: State<'_, AppState>,
+    title: String,
+    artist: String,
+    album: Option<String>,
+    cover_url: Option<String>,
+    duration_ms: u64,
+    position_ms: u64,
+    playing: bool,
+) {
+    state.smtc.update_track(
+        title.clone(),
+        artist.clone(),
+        album.clone(),
+        cover_url.clone(),
+        duration_ms,
+        position_ms,
+        playing,
+    );
+    state.discord.update_track(
+        title,
+        artist,
+        album,
+        cover_url,
+        duration_ms,
+        position_ms,
+        playing,
+    );
+}
+
+#[tauri::command]
+fn integrations_clear_track(state: State<'_, AppState>) {
+    state.smtc.clear();
+    state.discord.clear();
+}
+
+#[tauri::command]
+fn set_mini_player(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let Some(window) = app.get_webview_window("main") else {
+        return Err("Главное окно не найдено".to_string());
+    };
+    if enabled {
+        let _ = window.set_min_size(Some(LogicalSize::new(360.0, 128.0)));
+        let _ = window.set_size(LogicalSize::new(400.0, 138.0));
+        let _ = window.set_resizable(false);
+        let _ = window.set_always_on_top(true);
+        let _ = window.set_zoom(1.0);
+    } else {
+        let _ = window.set_always_on_top(false);
+        let _ = window.set_resizable(true);
+        let _ = window.set_min_size(Some(LogicalSize::new(880.0, 560.0)));
+        let _ = window.set_size(LogicalSize::new(1180.0, 760.0));
+        apply_main_zoom(&app);
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let config_dir = app
                 .path()
@@ -628,7 +744,9 @@ pub fn run() {
                 .unwrap_or_else(|_| std::path::PathBuf::from("."));
 
             let config = ConfigManager::load_or_default(config_dir.join("settings.json"));
-            let initial_audio = config.get().audio;
+            let initial_cfg = config.get();
+            let initial_audio = initial_cfg.audio;
+            let initial_integrations = initial_cfg.integrations;
             let auth = Arc::new(AuthStore::load(config_dir.join("auth.json")));
             let yandex = Arc::new(YandexProvider::new());
             let providers = ProviderRegistry::new(vec![yandex.clone()]);
@@ -651,6 +769,16 @@ pub fn run() {
                 .build()
                 .unwrap_or_default();
 
+            let hwnd_raw = app
+                .get_webview_window("main")
+                .and_then(|w| w.hwnd().ok())
+                .map(|h| h.0 as isize);
+            let smtc = Arc::new(SmtcManager::new(app.handle().clone(), hwnd_raw));
+            let discord = Arc::new(DiscordRpcManager::new(
+                initial_integrations.discord_client_id,
+                initial_integrations.discord_rpc_enabled,
+            ));
+
             app.manage(AppState {
                 config,
                 auth: auth.clone(),
@@ -659,17 +787,92 @@ pub fn run() {
                 audio,
                 downloads,
                 cache,
+                smtc,
+                discord,
                 http,
                 last_zoom: Mutex::new(-1.0),
             });
 
+            // System tray
+            let show_item = MenuItem::with_id(app, "show", "Показать Avero Music", true, None::<&str>)?;
+            let pp_item = MenuItem::with_id(app, "play_pause", "Пауза / Воспроизвести", true, None::<&str>)?;
+            let next_item = MenuItem::with_id(app, "next", "Следующий трек", true, None::<&str>)?;
+            let prev_item = MenuItem::with_id(app, "prev", "Предыдущий трек", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(
+                app,
+                &[&show_item, &pp_item, &next_item, &prev_item, &sep, &quit_item],
+            )?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&tray_menu)
+                .tooltip("Avero Music")
+                .on_menu_event(|app_handle, event| match event.id().as_ref() {
+                    "show" => {
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "play_pause" => {
+                        let _ = app_handle.emit("media-control", "play-pause");
+                    }
+                    "next" => {
+                        let _ = app_handle.emit("media-control", "next");
+                    }
+                    "prev" => {
+                        let _ = app_handle.emit("media-control", "prev");
+                    }
+                    "quit" => {
+                        app_handle.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app_handle = tray.app_handle();
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _ = tray_builder.build(app);
+
+            // Global shortcuts
+            sync_global_shortcuts(app.handle(), initial_integrations.global_hotkeys_enabled);
+
             apply_main_zoom(app.handle());
             if let Some(main_window) = app.get_webview_window("main") {
                 let handle = app.handle().clone();
-                main_window.on_window_event(move |event| {
-                    if matches!(event, WindowEvent::Resized(_)) {
-                        apply_main_zoom(&handle);
+                let win_clone = main_window.clone();
+                main_window.on_window_event(move |event| match event {
+                    WindowEvent::Resized(_) => apply_main_zoom(&handle),
+                    WindowEvent::CloseRequested { api, .. } => {
+                        let minimize = handle
+                            .state::<AppState>()
+                            .config
+                            .get()
+                            .integrations
+                            .minimize_to_tray;
+                        if minimize {
+                            api.prevent_close();
+                            let _ = win_clone.hide();
+                        }
                     }
+                    _ => {}
                 });
             }
 
@@ -721,7 +924,10 @@ pub fn run() {
             audio_set_volume,
             audio_set_eq,
             audio_set_device,
-            audio_list_devices
+            audio_list_devices,
+            integrations_update_track,
+            integrations_clear_track,
+            set_mini_player
         ])
         .run(tauri::generate_context!())
         .expect("error while running Avero Music");
