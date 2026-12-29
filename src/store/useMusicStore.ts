@@ -1,0 +1,799 @@
+import { create } from "zustand";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type {
+  AccountInfo,
+  Album,
+  AlbumDetails,
+  Artist,
+  DownloadedTrack,
+  Lyrics,
+  Playlist,
+  SearchResult,
+  StreamSource,
+  Track,
+  WaveSession,
+  WaveSettings,
+} from "../types/music";
+
+export type RepeatMode = "off" | "all" | "one";
+export type QueueSource = "list" | "wave";
+
+interface AudioProgressEvent {
+  trackId: string;
+  positionMs: number;
+  durationMs: number;
+  playing: boolean;
+}
+
+function syncLikedFlags(tracks: Track[], likedTracks: Track[]): Track[] {
+  if (likedTracks.length === 0) return tracks;
+  const likedSet = new Set(likedTracks.map((t) => t.id));
+  return tracks.map((t) => (likedSet.has(t.id) ? { ...t, liked: true } : t));
+}
+
+let noticeTimer: number | undefined;
+
+interface MusicState {
+  account: AccountInfo | null;
+  authBusy: boolean;
+  authError: string | null;
+  loading: boolean;
+  likedTracks: Track[];
+  playlists: Playlist[];
+  activePlaylist: Playlist | null;
+  activePlaylistTracks: Track[];
+  likedAlbums: Album[];
+  activeAlbum: AlbumDetails | null;
+  likedArtists: Artist[];
+  waveSession: WaveSession | null;
+  waveSettings: WaveSettings;
+  waveLoadingMore: boolean;
+  seenWaveIds: string[];
+  searchQuery: string;
+  searchResult: SearchResult | null;
+
+  downloads: DownloadedTrack[];
+  downloadingIds: string[];
+  actionNotice: string | null;
+
+  // Player & Queue
+  queue: Track[];
+  queueIndex: number;
+  queueSource: QueueSource;
+  selectedTrack: Track | null;
+  selectedStream: StreamSource | null;
+  selectedLyrics: Lyrics | null;
+  lyricsOpen: boolean;
+  queueOpen: boolean;
+  isPlaying: boolean;
+  isBuffering: boolean;
+  positionMs: number;
+  durationMs: number;
+  volume: number;
+  shuffle: boolean;
+  repeatMode: RepeatMode;
+  playbackError: string | null;
+
+  showNotice: (msg: string) => void;
+  initAuth: () => Promise<() => void>;
+  startOAuth: () => Promise<void>;
+  loginWithToken: (token: string) => Promise<void>;
+  logout: () => Promise<void>;
+
+  loadLikedTracks: () => Promise<void>;
+  loadPlaylists: () => Promise<void>;
+  openPlaylist: (playlist: Playlist) => Promise<void>;
+  closePlaylist: () => void;
+  createPlaylist: (title: string) => Promise<Playlist | null>;
+  addTrackToPlaylist: (playlistId: string, track: Track) => Promise<void>;
+  removeTrackFromPlaylist: (playlistId: string, trackId: string) => Promise<void>;
+
+  loadLikedAlbums: () => Promise<void>;
+  openAlbum: (albumId: string) => Promise<void>;
+  closeAlbum: () => void;
+  loadLikedArtists: () => Promise<void>;
+  loadWave: (settings?: WaveSettings, applySettings?: boolean) => Promise<void>;
+  loadMoreWave: () => Promise<void>;
+  setSearchQuery: (q: string) => void;
+  runSearch: (q: string) => Promise<void>;
+
+  loadDownloads: () => Promise<void>;
+  downloadTrack: (track: Track) => Promise<void>;
+  removeDownload: (trackId: string) => Promise<void>;
+
+  playTrack: (track: Track, contextQueue?: Track[], source?: QueueSource) => Promise<void>;
+  selectTrack: (track: Track) => Promise<void>;
+  togglePlayPause: () => Promise<void>;
+  playNext: (auto?: boolean) => Promise<void>;
+  playPrev: () => Promise<void>;
+  seek: (ms: number) => Promise<void>;
+  setVolume: (v: number) => Promise<void>;
+  toggleShuffle: () => void;
+  cycleRepeatMode: () => void;
+  toggleLike: (track: Track) => Promise<void>;
+  setLyricsOpen: (open: boolean) => void;
+  setQueueOpen: (open: boolean) => void;
+}
+
+export const useMusicStore = create<MusicState>((set, get) => ({
+  account: null,
+  authBusy: false,
+  authError: null,
+  loading: false,
+  likedTracks: [],
+  playlists: [],
+  activePlaylist: null,
+  activePlaylistTracks: [],
+  likedAlbums: [],
+  activeAlbum: null,
+  likedArtists: [],
+  waveSession: null,
+  waveSettings: { mood: "all", character: "default", language: "any" },
+  waveLoadingMore: false,
+  seenWaveIds: [],
+  searchQuery: "",
+  searchResult: null,
+
+  downloads: [],
+  downloadingIds: [],
+  actionNotice: null,
+
+  queue: [],
+  queueIndex: -1,
+  queueSource: "list",
+  selectedTrack: null,
+  selectedStream: null,
+  selectedLyrics: null,
+  lyricsOpen: false,
+  queueOpen: false,
+  isPlaying: false,
+  isBuffering: false,
+  positionMs: 0,
+  durationMs: 0,
+  volume: 0.72,
+  shuffle: false,
+  repeatMode: "off",
+  playbackError: null,
+
+  showNotice: (msg) => {
+    set({ actionNotice: msg });
+    if (noticeTimer) window.clearTimeout(noticeTimer);
+    noticeTimer = window.setTimeout(() => {
+      set({ actionNotice: null });
+    }, 2600);
+  },
+
+  initAuth: async () => {
+    get().loadDownloads();
+    try {
+      const account = await invoke<AccountInfo | null>("yandex_get_account");
+      set({ account });
+      if (account) {
+        get().loadLikedTracks();
+        get().loadPlaylists();
+      }
+    } catch {
+      // Ignore outside Tauri
+    }
+
+    const unlisteners: Array<() => void> = [];
+    try {
+      unlisteners.push(
+        await listen<AccountInfo | null>("auth-updated", (event) => {
+          set({ account: event.payload, authError: null, authBusy: false });
+          if (event.payload) {
+            get().loadLikedTracks();
+            get().loadPlaylists();
+          }
+        })
+      );
+      unlisteners.push(
+        await listen<string>("auth-error", (event) => {
+          set({ authError: event.payload, authBusy: false });
+        })
+      );
+      unlisteners.push(
+        await listen("auth-cancelled", () => {
+          set({ authBusy: false });
+        })
+      );
+      unlisteners.push(
+        await listen<AudioProgressEvent>("audio-progress", (event) => {
+          const p = event.payload;
+          set({
+            positionMs: p.positionMs,
+            durationMs: p.durationMs > 0 ? p.durationMs : get().durationMs,
+            isPlaying: p.playing,
+          });
+        })
+      );
+      unlisteners.push(
+        await listen<string>("audio-ended", () => {
+          get().playNext(true);
+        })
+      );
+      unlisteners.push(
+        await listen<string>("audio-error", (event) => {
+          set({
+            playbackError: event.payload,
+            isBuffering: false,
+            isPlaying: false,
+          });
+        })
+      );
+    } catch {
+      // Ignore outside Tauri
+    }
+
+    return () => {
+      for (const fn of unlisteners) fn();
+    };
+  },
+
+  startOAuth: async () => {
+    set({ authBusy: true, authError: null });
+    try {
+      await invoke("yandex_start_oauth");
+    } catch (e) {
+      set({ authError: String(e), authBusy: false });
+    }
+  },
+
+  loginWithToken: async (token) => {
+    set({ authBusy: true, authError: null });
+    try {
+      const account = await invoke<AccountInfo>("yandex_login_with_token", { token });
+      set({ account, authBusy: false });
+      await Promise.all([get().loadLikedTracks(), get().loadPlaylists()]);
+    } catch (e) {
+      set({ authError: String(e), authBusy: false });
+    }
+  },
+
+  logout: async () => {
+    try {
+      await invoke("audio_stop");
+      await invoke("yandex_logout");
+    } finally {
+      set({
+        account: null,
+        likedTracks: [],
+        playlists: [],
+        activePlaylist: null,
+        activePlaylistTracks: [],
+        likedAlbums: [],
+        activeAlbum: null,
+        likedArtists: [],
+        waveSession: null,
+        seenWaveIds: [],
+        searchResult: null,
+        queue: [],
+        queueIndex: -1,
+        selectedTrack: null,
+        selectedStream: null,
+        selectedLyrics: null,
+        isPlaying: false,
+        isBuffering: false,
+        positionMs: 0,
+        durationMs: 0,
+        playbackError: null,
+      });
+    }
+  },
+
+  loadLikedTracks: async () => {
+    if (!get().account) return;
+    set({ loading: true });
+    try {
+      const tracks = await invoke<Track[]>("yandex_get_liked_tracks");
+      set({ likedTracks: tracks, loading: false });
+    } catch {
+      set({ loading: false });
+    }
+  },
+
+  loadPlaylists: async () => {
+    if (!get().account) return;
+    try {
+      const playlists = await invoke<Playlist[]>("yandex_get_playlists");
+      set({ playlists });
+    } catch {
+      // ignore
+    }
+  },
+
+  openPlaylist: async (playlist) => {
+    set({ activePlaylist: playlist, activePlaylistTracks: [], loading: true });
+    try {
+      const tracks = await invoke<Track[]>("yandex_get_playlist_tracks", {
+        playlistId: playlist.id,
+      });
+      set({
+        activePlaylistTracks: syncLikedFlags(tracks, get().likedTracks),
+        loading: false,
+      });
+    } catch {
+      set({ loading: false });
+    }
+  },
+
+  closePlaylist: () => set({ activePlaylist: null, activePlaylistTracks: [] }),
+
+  createPlaylist: async (title) => {
+    if (!get().account || !title.trim()) return null;
+    try {
+      const pl = await invoke<Playlist>("yandex_playlist_create", {
+        title: title.trim(),
+      });
+      set((s) => ({ playlists: [pl, ...s.playlists] }));
+      get().showNotice(`Создан плейлист «${pl.title}»`);
+      return pl;
+    } catch (e) {
+      get().showNotice(`Ошибка: ${String(e)}`);
+      return null;
+    }
+  },
+
+  addTrackToPlaylist: async (playlistId, track) => {
+    try {
+      await invoke("yandex_playlist_add_track", {
+        playlistId,
+        trackId: track.id,
+        albumId: track.album?.id ?? null,
+      });
+      set((s) => ({
+        playlists: s.playlists.map((p) =>
+          p.id === playlistId ? { ...p, trackCount: p.trackCount + 1 } : p
+        ),
+        activePlaylistTracks:
+          s.activePlaylist?.id === playlistId
+            ? [track, ...s.activePlaylistTracks]
+            : s.activePlaylistTracks,
+      }));
+      const targetName =
+        get().playlists.find((p) => p.id === playlistId)?.title ?? "плейлист";
+      get().showNotice(`Добавлено в «${targetName}»`);
+    } catch (e) {
+      get().showNotice(`Ошибка: ${String(e)}`);
+    }
+  },
+
+  removeTrackFromPlaylist: async (playlistId, trackId) => {
+    try {
+      await invoke("yandex_playlist_remove_track", { playlistId, trackId });
+      set((s) => ({
+        playlists: s.playlists.map((p) =>
+          p.id === playlistId
+            ? { ...p, trackCount: Math.max(0, p.trackCount - 1) }
+            : p
+        ),
+        activePlaylistTracks: s.activePlaylistTracks.filter(
+          (t) => t.id !== trackId
+        ),
+      }));
+      get().showNotice("Трек удалён из плейлиста");
+    } catch (e) {
+      get().showNotice(`Ошибка: ${String(e)}`);
+    }
+  },
+
+  loadLikedAlbums: async () => {
+    if (!get().account) return;
+    set({ loading: true });
+    try {
+      const albums = await invoke<Album[]>("yandex_get_liked_albums");
+      set({ likedAlbums: albums, loading: false });
+    } catch {
+      set({ loading: false });
+    }
+  },
+
+  openAlbum: async (albumId) => {
+    set({ loading: true });
+    try {
+      const details = await invoke<AlbumDetails>("yandex_get_album_tracks", {
+        albumId,
+      });
+      details.tracks = syncLikedFlags(details.tracks, get().likedTracks);
+      set({ activeAlbum: details, loading: false });
+    } catch {
+      set({ loading: false });
+    }
+  },
+
+  closeAlbum: () => set({ activeAlbum: null }),
+
+  loadLikedArtists: async () => {
+    if (!get().account) return;
+    set({ loading: true });
+    try {
+      const artists = await invoke<Artist[]>("yandex_get_liked_artists");
+      set({ likedArtists: artists, loading: false });
+    } catch {
+      set({ loading: false });
+    }
+  },
+
+  loadWave: async (nextSettings, applySettings = false) => {
+    if (!get().account) return;
+    const settings = nextSettings ?? get().waveSettings;
+    set({ waveSettings: settings, loading: true, seenWaveIds: [] });
+
+    const seen = new Set<string>();
+    const collected: Track[] = [];
+    let lastBatchId = "";
+    let lastTrackId: string | null = null;
+
+    try {
+      for (let i = 0; i < 3; i++) {
+        const session: WaveSession = await invoke<WaveSession>(
+          "yandex_wave_tracks",
+          {
+            settings,
+            lastTrackId,
+            applySettings: i === 0 && applySettings,
+          }
+        );
+        lastBatchId = session.batchId;
+        if (session.tracks.length === 0) break;
+        lastTrackId = session.tracks[session.tracks.length - 1].id;
+        for (const t of session.tracks) {
+          if (!seen.has(t.id)) {
+            seen.add(t.id);
+            collected.push(t);
+          }
+        }
+      }
+      const synced = syncLikedFlags(collected, get().likedTracks);
+      set({
+        waveSession: { batchId: lastBatchId, tracks: synced, settings },
+        seenWaveIds: Array.from(seen),
+        loading: false,
+      });
+    } catch {
+      set({ loading: false });
+    }
+  },
+
+  loadMoreWave: async () => {
+    const { account, waveLoadingMore, waveSession, waveSettings, seenWaveIds } =
+      get();
+    if (!account || waveLoadingMore) return;
+    set({ waveLoadingMore: true });
+
+    const currentTracks = waveSession?.tracks ?? [];
+    const lastTrackId =
+      currentTracks.length > 0
+        ? currentTracks[currentTracks.length - 1].id
+        : null;
+    const seen = new Set(seenWaveIds);
+
+    try {
+      const more = await invoke<WaveSession>("yandex_wave_tracks", {
+        settings: waveSettings,
+        lastTrackId,
+        applySettings: false,
+      });
+      const fresh: Track[] = [];
+      for (const t of more.tracks) {
+        if (!seen.has(t.id)) {
+          seen.add(t.id);
+          fresh.push(t);
+        }
+      }
+      const syncedFresh = syncLikedFlags(fresh, get().likedTracks);
+      set((s) => ({
+        waveSession: {
+          batchId: more.batchId || s.waveSession?.batchId || "",
+          tracks: [...(s.waveSession?.tracks ?? []), ...syncedFresh],
+          settings: waveSettings,
+        },
+        queue:
+          s.queueSource === "wave" && syncedFresh.length > 0
+            ? [...s.queue, ...syncedFresh]
+            : s.queue,
+        seenWaveIds: Array.from(seen),
+        waveLoadingMore: false,
+      }));
+    } catch {
+      set({ waveLoadingMore: false });
+    }
+  },
+
+  setSearchQuery: (q) => set({ searchQuery: q }),
+
+  runSearch: async (q) => {
+    if (!get().account || !q.trim()) {
+      set({ searchResult: null });
+      return;
+    }
+    set({ loading: true });
+    try {
+      const result = await invoke<SearchResult>("yandex_search", {
+        query: q.trim(),
+      });
+      result.tracks = syncLikedFlags(result.tracks, get().likedTracks);
+      set({ searchResult: result, loading: false });
+    } catch {
+      set({ loading: false });
+    }
+  },
+
+  loadDownloads: async () => {
+    try {
+      const items = await invoke<DownloadedTrack[]>("downloads_list");
+      set({ downloads: items });
+    } catch {
+      // Ignore outside Tauri
+    }
+  },
+
+  downloadTrack: async (track) => {
+    if (get().downloadingIds.includes(track.id)) return;
+    set((s) => ({ downloadingIds: [...s.downloadingIds, track.id] }));
+    try {
+      const saved = await invoke<DownloadedTrack>("downloads_save_track", {
+        track,
+      });
+      set((s) => ({
+        downloads: [
+          saved,
+          ...s.downloads.filter((d) => d.track.id !== track.id),
+        ],
+        downloadingIds: s.downloadingIds.filter((id) => id !== track.id),
+      }));
+      get().showNotice(`Скачано: ${track.title}`);
+    } catch (e) {
+      set((s) => ({
+        downloadingIds: s.downloadingIds.filter((id) => id !== track.id),
+      }));
+      get().showNotice(`Ошибка загрузки: ${String(e)}`);
+    }
+  },
+
+  removeDownload: async (trackId) => {
+    try {
+      await invoke("downloads_remove_track", { trackId });
+      set((s) => ({
+        downloads: s.downloads.filter((d) => d.track.id !== trackId),
+      }));
+      get().showNotice("Удалено из загрузок");
+    } catch (e) {
+      get().showNotice(`Ошибка: ${String(e)}`);
+    }
+  },
+
+  playTrack: async (track, contextQueue, source) => {
+    const queue =
+      contextQueue && contextQueue.length > 0 ? contextQueue : get().queue;
+    const queueSource = source ?? get().queueSource;
+    const idx = queue.findIndex((t) => t.id === track.id);
+    const nextQueue = idx >= 0 ? queue : [track];
+    const nextIndex = idx >= 0 ? idx : 0;
+
+    set({
+      queue: nextQueue,
+      queueIndex: nextIndex,
+      queueSource,
+      selectedTrack: track,
+      selectedStream: null,
+      selectedLyrics: null,
+      isBuffering: true,
+      isPlaying: false,
+      positionMs: 0,
+      durationMs: track.durationMs,
+      playbackError: null,
+    });
+
+    try {
+      const stream = await invoke<StreamSource>("audio_play_track", {
+        trackId: track.id,
+        durationMs: track.durationMs,
+      });
+      set({ selectedStream: stream, isBuffering: false, isPlaying: true });
+      await invoke("audio_set_volume", { volume: get().volume });
+    } catch (e) {
+      set({
+        playbackError: String(e),
+        isBuffering: false,
+        isPlaying: false,
+      });
+    }
+
+    if (queueSource === "wave") {
+      if (get().waveSession?.batchId) {
+        invoke("yandex_wave_feedback", {
+          batchId: get().waveSession!.batchId,
+          feedbackType: "trackStarted",
+          trackId: track.id,
+          totalPlayedSeconds: null,
+        }).catch(() => {});
+      }
+      if (nextQueue.length - nextIndex <= 3) {
+        get().loadMoreWave();
+      }
+    }
+
+    if (get().lyricsOpen) {
+      try {
+        const lyrics = await invoke<Lyrics | null>("yandex_get_lyrics", {
+          trackId: track.id,
+        });
+        set({ selectedLyrics: lyrics });
+      } catch {
+        set({ selectedLyrics: null });
+      }
+    }
+  },
+
+  selectTrack: async (track) => {
+    await get().playTrack(track);
+  },
+
+  togglePlayPause: async () => {
+    const { isPlaying, selectedTrack, queue, queueIndex } = get();
+    if (!selectedTrack) {
+      if (queue.length > 0) {
+        const first = queue[Math.max(0, queueIndex)];
+        if (first) await get().playTrack(first);
+      }
+      return;
+    }
+    if (isPlaying) {
+      await invoke("audio_pause");
+      set({ isPlaying: false });
+    } else {
+      await invoke("audio_resume");
+      set({ isPlaying: true });
+    }
+  },
+
+  playNext: async (auto = false) => {
+    const {
+      queue,
+      queueIndex,
+      repeatMode,
+      shuffle,
+      queueSource,
+      selectedTrack,
+      positionMs,
+      waveSession,
+    } = get();
+
+    if (queueSource === "wave" && selectedTrack && waveSession?.batchId) {
+      invoke("yandex_wave_feedback", {
+        batchId: waveSession.batchId,
+        feedbackType: auto ? "trackFinished" : "skip",
+        trackId: selectedTrack.id,
+        totalPlayedSeconds: positionMs / 1000,
+      }).catch(() => {});
+    }
+
+    if (queue.length === 0) return;
+
+    if (auto && repeatMode === "one" && selectedTrack) {
+      await get().playTrack(selectedTrack, queue, queueSource);
+      return;
+    }
+
+    let nextIdx = queueIndex + 1;
+    if (shuffle && queue.length > 1) {
+      nextIdx = Math.floor(Math.random() * queue.length);
+      if (nextIdx === queueIndex) nextIdx = (nextIdx + 1) % queue.length;
+    } else if (nextIdx >= queue.length) {
+      if (repeatMode === "all") {
+        nextIdx = 0;
+      } else {
+        set({ isPlaying: false });
+        return;
+      }
+    }
+
+    const nextTrack = queue[nextIdx];
+    if (nextTrack) {
+      await get().playTrack(nextTrack, queue, queueSource);
+    }
+  },
+
+  playPrev: async () => {
+    const { queue, queueIndex, positionMs, queueSource } = get();
+    if (positionMs > 3000) {
+      await get().seek(0);
+      return;
+    }
+    if (queue.length === 0) return;
+    const prevIdx = queueIndex > 0 ? queueIndex - 1 : queue.length - 1;
+    const prevTrack = queue[prevIdx];
+    if (prevTrack) {
+      await get().playTrack(prevTrack, queue, queueSource);
+    }
+  },
+
+  seek: async (ms) => {
+    set({ positionMs: ms });
+    try {
+      await invoke("audio_seek", { positionMs: Math.max(0, Math.round(ms)) });
+    } catch {
+      // ignore
+    }
+  },
+
+  setVolume: async (v) => {
+    const clamped = Math.max(0, Math.min(1, v));
+    set({ volume: clamped });
+    try {
+      await invoke("audio_set_volume", { volume: clamped });
+    } catch {
+      // ignore
+    }
+  },
+
+  toggleShuffle: () => set((s) => ({ shuffle: !s.shuffle })),
+
+  cycleRepeatMode: () =>
+    set((s) => ({
+      repeatMode:
+        s.repeatMode === "off" ? "all" : s.repeatMode === "all" ? "one" : "off",
+    })),
+
+  toggleLike: async (track) => {
+    const nextLiked = !track.liked;
+    try {
+      await invoke("yandex_toggle_like", { trackId: track.id, liked: nextLiked });
+      const patch = (t: Track) =>
+        t.id === track.id ? { ...t, liked: nextLiked } : t;
+      set((s) => {
+        const nextLikedList = nextLiked
+          ? [
+              { ...track, liked: true },
+              ...s.likedTracks.filter((t) => t.id !== track.id),
+            ]
+          : s.likedTracks.filter((t) => t.id !== track.id);
+
+        return {
+          likedTracks: nextLikedList,
+          activePlaylistTracks: s.activePlaylistTracks.map(patch),
+          activeAlbum: s.activeAlbum
+            ? { ...s.activeAlbum, tracks: s.activeAlbum.tracks.map(patch) }
+            : null,
+          searchResult: s.searchResult
+            ? { ...s.searchResult, tracks: s.searchResult.tracks.map(patch) }
+            : null,
+          queue: s.queue.map(patch),
+          downloads: s.downloads.map((d) => ({ ...d, track: patch(d.track) })),
+          waveSession: s.waveSession
+            ? { ...s.waveSession, tracks: s.waveSession.tracks.map(patch) }
+            : null,
+          selectedTrack:
+            s.selectedTrack?.id === track.id
+              ? { ...s.selectedTrack, liked: nextLiked }
+              : s.selectedTrack,
+        };
+      });
+      get().showNotice(
+        nextLiked ? "Добавлено в любимые треки" : "Удалено из любимых"
+      );
+    } catch (e) {
+      get().showNotice(`Ошибка лайка: ${String(e)}`);
+    }
+  },
+
+  setLyricsOpen: async (open) => {
+    set({ lyricsOpen: open, queueOpen: open ? false : get().queueOpen });
+    const track = get().selectedTrack;
+    if (open && track && !get().selectedLyrics) {
+      try {
+        const lyrics = await invoke<Lyrics | null>("yandex_get_lyrics", {
+          trackId: track.id,
+        });
+        set({ selectedLyrics: lyrics });
+      } catch {
+        set({ selectedLyrics: null });
+      }
+    }
+  },
+
+  setQueueOpen: (open) =>
+    set({ queueOpen: open, lyricsOpen: open ? false : get().lyricsOpen }),
+}));
