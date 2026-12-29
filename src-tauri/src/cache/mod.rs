@@ -48,6 +48,61 @@ impl CacheManager {
         }
     }
 
+    pub fn get_file_path(&self, track_id: &str) -> Option<(PathBuf, String)> {
+        let mut guard = self.entries.lock().ok()?;
+        let pos = guard.iter().position(|e| e.track_id == track_id)?;
+        let path = PathBuf::from(&guard[pos].file_path);
+        if !path.exists() {
+            guard.remove(pos);
+            let _ = self.persist(&guard);
+            return None;
+        }
+        let codec = guard[pos].codec.clone();
+        guard[pos].last_accessed = now_secs();
+        let _ = self.persist(&guard);
+        Some((path, codec))
+    }
+
+    pub fn put_stream_path(&self, track_id: &str, codec: &str) -> PathBuf {
+        let _ = fs::create_dir_all(&self.dir);
+        let ext = codec_to_ext(codec);
+        let safe_id: String = track_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        self.dir.join(format!("{safe_id}.{ext}"))
+    }
+
+    pub fn register_file(&self, track_id: &str, file_path: PathBuf, codec: &str, limit_mb: u64) {
+        if limit_mb == 0 {
+            return;
+        }
+        let size_bytes = fs::metadata(&file_path).map(|m| m.len()).unwrap_or(0);
+        let Ok(mut guard) = self.entries.lock() else {
+            return;
+        };
+        guard.retain(|e| e.track_id != track_id);
+        guard.push(CacheEntry {
+            track_id: track_id.to_string(),
+            file_path: file_path.to_string_lossy().to_string(),
+            codec: codec.to_string(),
+            size_bytes,
+            last_accessed: now_secs(),
+        });
+
+        let limit_bytes = limit_mb.saturating_mul(1024 * 1024);
+        let mut total: u64 = guard.iter().map(|e| e.size_bytes).sum();
+        if total > limit_bytes {
+            guard.sort_by_key(|e| e.last_accessed);
+            while total > limit_bytes && !guard.is_empty() {
+                let oldest = guard.remove(0);
+                total = total.saturating_sub(oldest.size_bytes);
+                let _ = fs::remove_file(&oldest.file_path);
+            }
+        }
+        let _ = self.persist(&guard);
+    }
+
     pub fn get_bytes(&self, track_id: &str) -> Option<(Vec<u8>, String)> {
         let mut guard = self.entries.lock().ok()?;
         let pos = guard.iter().position(|e| e.track_id == track_id)?;

@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
-use std::io::Cursor;
+use std::fs::File;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -15,7 +16,7 @@ use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
-use symphonia::core::units::Time;
+use symphonia::core::units::{Time, TimeBase};
 use tauri::{AppHandle, Emitter};
 
 use crate::audio::eq::Equalizer;
@@ -30,8 +31,8 @@ pub struct AudioProgressEvent {
 }
 
 enum AudioCommand {
-    PlayBytes {
-        bytes: Vec<u8>,
+    PlayFile {
+        path: PathBuf,
         codec_hint: Option<String>,
         track_id: String,
         duration_ms: u64,
@@ -84,15 +85,15 @@ impl AudioEngine {
         Self { tx }
     }
 
-    pub fn play_bytes(
+    pub fn play_file(
         &self,
-        bytes: Vec<u8>,
+        path: PathBuf,
         codec_hint: Option<String>,
         track_id: String,
         duration_ms: u64,
     ) {
-        let _ = self.tx.send(AudioCommand::PlayBytes {
-            bytes,
+        let _ = self.tx.send(AudioCommand::PlayFile {
+            path,
             codec_hint,
             track_id,
             duration_ms,
@@ -224,7 +225,6 @@ fn fill_f32(ring: &Arc<Mutex<RingState>>, data: &mut [f32], channels: usize) {
         return;
     }
     let gain = state.volume * state.volume;
-    let frames = data.len() / channels.max(1);
     let mut consumed_frames = 0_u64;
 
     for frame in data.chunks_mut(channels.max(1)) {
@@ -247,7 +247,6 @@ fn fill_f32(ring: &Arc<Mutex<RingState>>, data: &mut [f32], channels: usize) {
     if consumed_frames > 0 {
         state.played_frames += consumed_frames;
     }
-    let _ = frames;
 }
 
 struct ActiveTrack {
@@ -256,7 +255,7 @@ struct ActiveTrack {
     track_id: u32,
     app_track_id: String,
     duration_ms: u64,
-    src_rate: u32,
+    time_base: Option<TimeBase>,
     base_position_ms: u64,
     decoder_eof: bool,
     norm_gain: f32,
@@ -278,16 +277,18 @@ fn audio_thread_main(app: AppHandle, rx: mpsc::Receiver<AudioCommand>) {
     let mut last_emit = Instant::now();
 
     loop {
-        // Drain pending commands
+        // Drain pending commands, coalescing multiple Seeks into the latest one
+        let mut pending_seek: Option<u64> = None;
         loop {
             match rx.try_recv() {
                 Ok(cmd) => match cmd {
-                    AudioCommand::PlayBytes {
-                        bytes,
+                    AudioCommand::PlayFile {
+                        path,
                         codec_hint,
                         track_id,
                         duration_ms,
                     } => {
+                        pending_seek = None;
                         if output_stream.is_none() {
                             match open_output_stream(preferred_device.as_deref(), ring.clone()) {
                                 Ok((stream, sr, _)) => {
@@ -310,9 +311,10 @@ fn audio_thread_main(app: AppHandle, rx: mpsc::Receiver<AudioCommand>) {
                         }
                         eq.reset_state();
 
-                        match create_decoder(bytes, codec_hint.as_deref(), track_id, duration_ms) {
+                        match create_decoder(&path, codec_hint.as_deref(), track_id, duration_ms) {
                             Ok(track) => {
                                 active = Some(track);
+                                last_emit = Instant::now();
                             }
                             Err(err) => {
                                 active = None;
@@ -333,6 +335,7 @@ fn audio_thread_main(app: AppHandle, rx: mpsc::Receiver<AudioCommand>) {
                         emit_progress(&app, &active, &ring, device_rate, true);
                     }
                     AudioCommand::Stop => {
+                        pending_seek = None;
                         active = None;
                         if let Ok(mut s) = ring.lock() {
                             s.samples.clear();
@@ -342,30 +345,7 @@ fn audio_thread_main(app: AppHandle, rx: mpsc::Receiver<AudioCommand>) {
                         }
                     }
                     AudioCommand::Seek(ms) => {
-                        if let Some(track) = active.as_mut() {
-                            let time = Time::from(ms as f64 / 1000.0);
-                            if track
-                                .format
-                                .seek(
-                                    SeekMode::Coarse,
-                                    SeekTo::Time {
-                                        time,
-                                        track_id: Some(track.track_id),
-                                    },
-                                )
-                                .is_ok()
-                            {
-                                track.decoder.reset();
-                                track.base_position_ms = ms;
-                                track.decoder_eof = false;
-                                eq.reset_state();
-                                if let Ok(mut s) = ring.lock() {
-                                    s.samples.clear();
-                                    s.played_frames = 0;
-                                    s.eof = false;
-                                }
-                            }
-                        }
+                        pending_seek = Some(ms);
                     }
                     AudioCommand::SetVolume(vol) => {
                         if let Ok(mut s) = ring.lock() {
@@ -406,7 +386,64 @@ fn audio_thread_main(app: AppHandle, rx: mpsc::Receiver<AudioCommand>) {
             }
         }
 
-        // Decode more samples if needed
+        if let Some(ms) = pending_seek {
+            let mut seek_done = false;
+            if let Some(track) = active.as_mut() {
+                let target_ms = if track.duration_ms > 0 {
+                    ms.min(track.duration_ms)
+                } else {
+                    ms
+                };
+                let time = Time::from(target_ms as f64 / 1000.0);
+                let res = track
+                    .format
+                    .seek(
+                        SeekMode::Accurate,
+                        SeekTo::Time {
+                            time,
+                            track_id: Some(track.track_id),
+                        },
+                    )
+                    .or_else(|_| {
+                        track.format.seek(
+                            SeekMode::Coarse,
+                            SeekTo::Time {
+                                time,
+                                track_id: Some(track.track_id),
+                            },
+                        )
+                    });
+
+                if let Ok(seeked) = res {
+                    let actual_ms = if let Some(tb) = track.time_base {
+                        let t = tb.calc_time(seeked.actual_ts);
+                        t.seconds * 1000 + (t.frac * 1000.0).round() as u64
+                    } else {
+                        target_ms
+                    };
+                    track.base_position_ms = if track.duration_ms > 0 {
+                        actual_ms.min(track.duration_ms)
+                    } else {
+                        actual_ms
+                    };
+                    track.decoder.reset();
+                    track.decoder_eof = false;
+                    eq.reset_state();
+                    if let Ok(mut s) = ring.lock() {
+                        s.samples.clear();
+                        s.played_frames = 0;
+                        s.eof = false;
+                    }
+                    seek_done = true;
+                }
+            }
+            if seek_done {
+                let paused = ring.lock().map(|s| s.paused).unwrap_or(false);
+                emit_progress(&app, &active, &ring, device_rate, !paused);
+                last_emit = Instant::now();
+            }
+        }
+
         let (buf_len, paused) = ring
             .lock()
             .map(|s| (s.samples.len(), s.paused))
@@ -422,7 +459,6 @@ fn audio_thread_main(app: AppHandle, rx: mpsc::Receiver<AudioCommand>) {
                                     let spec = *decoded.spec();
                                     let channels = spec.channels.count().max(1);
                                     let src_rate = spec.rate.max(1);
-                                    track.src_rate = src_rate;
 
                                     let mut sample_buf =
                                         SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
@@ -552,12 +588,17 @@ fn emit_progress(
     };
     let played_frames = ring.lock().map(|s| s.played_frames).unwrap_or(0);
     let played_ms = (played_frames * 1000) / device_rate.max(1) as u64;
-    let position_ms = track.base_position_ms.saturating_add(played_ms);
+    let raw_pos = track.base_position_ms.saturating_add(played_ms);
+    let position_ms = if track.duration_ms > 0 {
+        raw_pos.min(track.duration_ms)
+    } else {
+        raw_pos
+    };
     let _ = app.emit(
         "audio-progress",
         AudioProgressEvent {
             track_id: track.app_track_id.clone(),
-            position_ms: position_ms.min(track.duration_ms.max(position_ms)),
+            position_ms,
             duration_ms: track.duration_ms,
             playing,
         },
@@ -565,13 +606,13 @@ fn emit_progress(
 }
 
 fn create_decoder(
-    bytes: Vec<u8>,
+    path: &PathBuf,
     codec_hint: Option<&str>,
     app_track_id: String,
     duration_ms: u64,
 ) -> Result<ActiveTrack, String> {
-    let cursor = Cursor::new(bytes);
-    let mss = MediaSourceStream::new(Box::new(cursor), Default::default());
+    let file = File::open(path).map_err(|e| format!("Не удалось открыть аудиофайл: {e}"))?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
     let mut hint = Hint::new();
     if let Some(ext) = codec_hint {
@@ -604,7 +645,17 @@ fn create_decoder(
         .ok_or_else(|| "В файле не найдена аудиодорожка".to_string())?;
 
     let track_id = track.id;
-    let src_rate = track.codec_params.sample_rate.unwrap_or(44_100);
+    let time_base = track.codec_params.time_base;
+    let resolved_duration_ms = if duration_ms > 0 {
+        duration_ms
+    } else if let (Some(n_frames), Some(sr)) =
+        (track.codec_params.n_frames, track.codec_params.sample_rate)
+    {
+        (n_frames * 1000) / sr.max(1) as u64
+    } else {
+        0
+    };
+
     let decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|e| format!("Не удалось создать декодер: {e}"))?;
@@ -614,8 +665,8 @@ fn create_decoder(
         decoder,
         track_id,
         app_track_id,
-        duration_ms,
-        src_rate,
+        duration_ms: resolved_duration_ms,
+        time_base,
         base_position_ms: 0,
         decoder_eof: false,
         norm_gain: 1.0,

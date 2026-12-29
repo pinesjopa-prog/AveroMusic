@@ -19,6 +19,7 @@ use crate::core::provider::MusicProvider;
 
 const API_BASE: &str = "https://api.music.yandex.net";
 const CLIENT_HEADER: &str = "YandexMusicDesktopAppWindows/5.13.2";
+const ANDROID_CLIENT_HEADER: &str = "YandexMusicAndroid/24023621";
 const FILE_INFO_SIGN_KEY: &str = "kzqU4XhfCaY6B6JTHODeq5";
 const LYRICS_SIGN_KEY: &str = "p93jhgh689SBReK6ghtw62";
 const DOWNLOAD_SIGN_SALT: &str = "XGRlBW9FXlekgbPrRHuSiA";
@@ -773,7 +774,7 @@ impl MusicProvider for YandexProvider {
             .unwrap_or_default();
 
         let mut tracks = Vec::new();
-        for chunk in ids.chunks(100) {
+        for chunk in ids.iter().take(300).cloned().collect::<Vec<_>>().chunks(100) {
             let joined = chunk.join(",");
             let resp = self
                 .client
@@ -833,60 +834,105 @@ impl MusicProvider for YandexProvider {
 
     async fn get_lyrics(&self, track_id: &str) -> Result<Option<Lyrics>, ProviderError> {
         let sess = self.session().await?;
-        for format in ["LRC", "TEXT"] {
-            let ts = unix_ts();
-            let sign = sign_hmac_sha256(LYRICS_SIGN_KEY, &format!("{track_id}{ts}"));
+        let strategies: [(&str, &str, bool); 2] = [
+            (ANDROID_CLIENT_HEADER, LYRICS_SIGN_KEY, false),
+            (CLIENT_HEADER, FILE_INFO_SIGN_KEY, true),
+        ];
 
-            let resp = self
-                .client
-                .get(format!("{API_BASE}/tracks/{track_id}/lyrics"))
-                .header("Authorization", format!("OAuth {}", sess.token))
-                .header("X-Yandex-Music-Client", CLIENT_HEADER)
-                .query(&[
-                    ("format", format),
-                    ("timeStamp", &ts.to_string()),
-                    ("sign", &sign),
-                ])
-                .send()
-                .await;
+        for (client_hdr, key, trim) in strategies {
+            for format in ["LRC", "TEXT"] {
+                let ts = unix_ts();
+                let data = format!("{track_id}{ts}");
+                let sign = if trim {
+                    sign_hmac_sha256_trim(key, &data)
+                } else {
+                    sign_hmac_sha256(key, &data)
+                };
 
-            let Ok(resp) = resp else { continue };
-            if !resp.status().is_success() {
-                continue;
-            }
-            let Ok(body) = resp.json::<Value>().await else {
-                continue;
-            };
-            let Some(url) = body
-                .get("result")
-                .and_then(|r| r.get("downloadUrl"))
-                .and_then(|v| v.as_str())
-            else {
-                continue;
-            };
+                let resp = self
+                    .client
+                    .get(format!("{API_BASE}/tracks/{track_id}/lyrics"))
+                    .header("Authorization", format!("OAuth {}", sess.token))
+                    .header("X-Yandex-Music-Client", client_hdr)
+                    .query(&[
+                        ("format", format),
+                        ("timeStamp", &ts.to_string()),
+                        ("sign", &sign),
+                    ])
+                    .send()
+                    .await;
 
-            let Ok(text_resp) = self.client.get(url).send().await else {
-                continue;
-            };
-            if let Ok(raw_text) = text_resp.text().await {
-                if raw_text.trim().is_empty() {
+                let Ok(resp) = resp else { continue };
+                if !resp.status().is_success() {
+                    eprintln!(
+                        "[avero-lyrics] {client_hdr} {format} HTTP {}",
+                        resp.status()
+                    );
                     continue;
                 }
-                let lines = parse_lrc(&raw_text);
-                if !lines.is_empty() {
+                let Ok(body) = resp.json::<Value>().await else {
+                    continue;
+                };
+                let Some(url) = body
+                    .get("result")
+                    .and_then(|r| r.get("downloadUrl"))
+                    .and_then(|v| v.as_str())
+                else {
+                    continue;
+                };
+
+                let Ok(text_resp) = self.client.get(url).send().await else {
+                    eprintln!("[avero-lyrics] failed downloading lyrics URL");
+                    continue;
+                };
+                if !text_resp.status().is_success() {
+                    eprintln!(
+                        "[avero-lyrics] downloadUrl HTTP {}",
+                        text_resp.status()
+                    );
+                    continue;
+                }
+                if let Ok(raw_text) = text_resp.text().await {
+                    if raw_text.trim().is_empty() {
+                        continue;
+                    }
+                    let lines = parse_lrc(&raw_text);
+                    if !lines.is_empty() {
+                        return Ok(Some(Lyrics {
+                            synced: true,
+                            lines,
+                            plain: None,
+                        }));
+                    }
                     return Ok(Some(Lyrics {
-                        synced: true,
-                        lines,
-                        plain: None,
+                        synced: false,
+                        lines: Vec::new(),
+                        plain: Some(raw_text),
                     }));
                 }
+            }
+        }
+
+        // Fallback to /tracks/{id}/supplement for plain lyrics
+        if let Ok(supp) = self
+            .get_json(&format!("/tracks/{track_id}/supplement"), &sess.token)
+            .await
+        {
+            if let Some(full) = supp
+                .get("result")
+                .and_then(|r| r.get("lyrics"))
+                .and_then(|l| l.get("fullLyrics").or_else(|| l.get("text")))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
                 return Ok(Some(Lyrics {
                     synced: false,
                     lines: Vec::new(),
-                    plain: Some(raw_text),
+                    plain: Some(full.to_string()),
                 }));
             }
         }
+
         Ok(None)
     }
 }
@@ -1061,7 +1107,7 @@ fn parse_track(val: &Value, liked: bool) -> Option<Track> {
         .get("coverUri")
         .or_else(|| val.get("ogImage"))
         .and_then(|v| v.as_str());
-    let cover_url = format_cover_url(cover_uri, "200x200")
+    let cover_url = format_cover_url(cover_uri, "100x100")
         .or_else(|| album.as_ref().and_then(|a| a.cover_url.clone()));
 
     let mut content_kind = detect_content_kind(val);
@@ -1146,9 +1192,14 @@ fn parse_lrc_time(s: &str) -> Option<u64> {
     let mut parts = s.split(':');
     let mins: u64 = parts.next()?.parse().ok()?;
     let rest = parts.next()?;
-    let mut sec_parts = rest.split('.');
-    let secs: u64 = sec_parts.next()?.parse().ok()?;
-    let frac = sec_parts.next().unwrap_or("0");
+    let (secs_str, frac) = if let Some(dot) = rest.find('.') {
+        (&rest[..dot], &rest[dot + 1..])
+    } else if let Some(colon) = parts.next() {
+        (rest, colon)
+    } else {
+        (rest, "0")
+    };
+    let secs: u64 = secs_str.parse().ok()?;
     let ms: u64 = match frac.len() {
         0 => 0,
         1 => frac.parse::<u64>().ok()? * 100,

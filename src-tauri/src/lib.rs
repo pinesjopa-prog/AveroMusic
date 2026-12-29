@@ -509,10 +509,11 @@ async fn audio_play_track(
 ) -> Result<StreamSource, String> {
     let content = state.config.get().content;
     let quality = content.audio_quality;
-    if let Some((bytes, codec)) = state.downloads.get_bytes(&track_id) {
+
+    if let Some((path, codec)) = state.downloads.get_file_path(&track_id) {
         state
             .audio
-            .play_bytes(bytes, Some(codec.clone()), track_id, duration_ms);
+            .play_file(path, Some(codec.clone()), track_id, duration_ms);
         return Ok(StreamSource {
             url: "local".to_string(),
             quality,
@@ -521,10 +522,10 @@ async fn audio_play_track(
         });
     }
 
-    if let Some((bytes, codec)) = state.cache.get_bytes(&track_id) {
+    if let Some((path, codec)) = state.cache.get_file_path(&track_id) {
         state
             .audio
-            .play_bytes(bytes, Some(codec.clone()), track_id, duration_ms);
+            .play_file(path, Some(codec.clone()), track_id, duration_ms);
         return Ok(StreamSource {
             url: "cache".to_string(),
             quality,
@@ -539,7 +540,7 @@ async fn audio_play_track(
         .await
         .map_err(String::from)?;
 
-    let resp = state
+    let mut resp = state
         .http
         .get(&stream.url)
         .send()
@@ -548,19 +549,32 @@ async fn audio_play_track(
     if !resp.status().is_success() {
         return Err(format!("Ошибка загрузки аудио: HTTP {}", resp.status()));
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Ошибка чтения аудиопотока: {e}"))?
-        .to_vec();
 
-    state
-        .cache
-        .put(&track_id, &bytes, &stream.codec, content.cache_limit_mb);
+    let dest_path = state.cache.put_stream_path(&track_id, &stream.codec);
+    {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&dest_path)
+            .map_err(|e| format!("Ошибка создания файла кеша: {e}"))?;
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("Ошибка чтения аудиопотока: {e}"))?
+        {
+            file.write_all(&chunk)
+                .map_err(|e| format!("Ошибка записи аудиофайла: {e}"))?;
+        }
+    }
+
+    state.cache.register_file(
+        &track_id,
+        dest_path.clone(),
+        &stream.codec,
+        content.cache_limit_mb,
+    );
 
     state
         .audio
-        .play_bytes(bytes, Some(stream.codec.clone()), track_id, duration_ms);
+        .play_file(dest_path, Some(stream.codec.clone()), track_id, duration_ms);
     Ok(stream)
 }
 

@@ -114,6 +114,11 @@ function TrackTable({
   emptyTitle?: string;
   emptyDescription?: string;
 }) {
+  const [visibleLimit, setVisibleLimit] = useState(80);
+  useEffect(() => {
+    setVisibleLimit(80);
+  }, [tracks.length]);
+
   if (tracks.length === 0) {
     return (
       <EmptyState
@@ -123,6 +128,8 @@ function TrackTable({
       />
     );
   }
+
+  const visibleTracks = tracks.slice(0, visibleLimit);
 
   return (
     <div
@@ -147,7 +154,7 @@ function TrackTable({
         <span className="text-right">Действия</span>
       </div>
       <div>
-        {tracks.map((track, idx) => {
+        {visibleTracks.map((track, idx) => {
           const active = selectedId === track.id;
           const isDownloaded = downloadedIds?.has(track.id) ?? false;
           const isDownloading = downloadingIds?.has(track.id) ?? false;
@@ -292,6 +299,20 @@ function TrackTable({
           );
         })}
       </div>
+      {tracks.length > visibleLimit && (
+        <div
+          className="flex justify-center border-t p-2"
+          style={{ borderColor: "var(--av-border)" }}
+        >
+          <button
+            type="button"
+            onClick={() => setVisibleLimit((n) => n + 80)}
+            className="av-btn"
+          >
+            Показать ещё ({tracks.length - visibleLimit})
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -368,6 +389,7 @@ export function MainWindow() {
   );
   const [newPlaylistName, setNewPlaylistName] = useState("");
   const [lyricsFullscreen, setLyricsFullscreen] = useState(false);
+  const [scrubMs, setScrubMs] = useState<number | null>(null);
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
   const activeFullLyricRef = useRef<HTMLButtonElement | null>(null);
 
@@ -1274,7 +1296,12 @@ export function MainWindow() {
                   type="button"
                   aria-label="Текст на весь экран"
                   title="На весь экран"
-                  onClick={() => setLyricsFullscreen(true)}
+                  onClick={() => {
+                    setLyricsFullscreen(true);
+                    if (music.selectedTrack && !music.selectedLyrics) {
+                      music.loadLyricsForCurrent();
+                    }
+                  }}
                   className="av-icon-btn h-6 w-6"
                 >
                   <Maximize2 className="h-3.5 w-3.5" />
@@ -1293,6 +1320,10 @@ export function MainWindow() {
               {!music.selectedTrack ? (
                 <div style={{ color: "var(--av-text-muted)" }}>
                   Выберите трек в списке, чтобы увидеть его текст.
+                </div>
+              ) : music.lyricsLoading ? (
+                <div style={{ color: "var(--av-text-muted)" }}>
+                  Загрузка текста...
                 </div>
               ) : !music.selectedLyrics ? (
                 <div style={{ color: "var(--av-text-muted)" }}>
@@ -1596,16 +1627,29 @@ export function MainWindow() {
             style={{ color: "var(--av-text-subtle)" }}
           >
             <span className="w-8 text-right tabular-nums">
-              {formatDuration(music.positionMs)}
+              {formatDuration(scrubMs ?? music.positionMs)}
             </span>
             <input
               type="range"
               aria-label="Позиция воспроизведения"
               min={0}
               max={Math.max(1, music.durationMs)}
-              value={Math.min(music.positionMs, Math.max(1, music.durationMs))}
+              value={Math.min(
+                scrubMs ?? music.positionMs,
+                Math.max(1, music.durationMs)
+              )}
               disabled={!music.selectedTrack}
-              onChange={(e) => music.seek(Number(e.target.value))}
+              onChange={(e) => setScrubMs(Number(e.target.value))}
+              onPointerUp={(e) => {
+                const val = Number((e.target as HTMLInputElement).value);
+                setScrubMs(null);
+                music.seek(val);
+              }}
+              onKeyUp={(e) => {
+                const val = Number((e.target as HTMLInputElement).value);
+                setScrubMs(null);
+                music.seek(val);
+              }}
               className="h-1 flex-1 cursor-pointer appearance-none rounded-sm disabled:cursor-default"
               style={{
                 accentColor: "var(--av-accent)",
@@ -1885,7 +1929,14 @@ export function MainWindow() {
             </div>
 
             <div className="overflow-y-auto pr-4">
-              {!music.selectedLyrics ? (
+              {music.lyricsLoading ? (
+                <div
+                  className="pt-12 text-[16px]"
+                  style={{ color: "var(--av-text-muted)" }}
+                >
+                  Загрузка текста...
+                </div>
+              ) : !music.selectedLyrics ? (
                 <div
                   className="pt-12 text-[16px]"
                   style={{ color: "var(--av-text-muted)" }}

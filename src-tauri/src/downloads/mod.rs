@@ -54,6 +54,22 @@ impl DownloadManager {
             .unwrap_or_default()
     }
 
+    pub fn get_file_path(&self, track_id: &str) -> Option<(PathBuf, String)> {
+        let entry = self
+            .items
+            .lock()
+            .ok()?
+            .iter()
+            .find(|e| e.track.id == track_id)
+            .cloned()?;
+        let path = PathBuf::from(&entry.file_path);
+        if path.exists() {
+            Some((path, entry.codec))
+        } else {
+            None
+        }
+    }
+
     pub fn get_bytes(&self, track_id: &str) -> Option<(Vec<u8>, String)> {
         let entry = self
             .items

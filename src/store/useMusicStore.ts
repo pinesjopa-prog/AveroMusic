@@ -64,12 +64,14 @@ interface MusicState {
   selectedTrack: Track | null;
   selectedStream: StreamSource | null;
   selectedLyrics: Lyrics | null;
+  lyricsLoading: boolean;
   lyricsOpen: boolean;
   queueOpen: boolean;
   isPlaying: boolean;
   isBuffering: boolean;
   positionMs: number;
   durationMs: number;
+  lastSeekAt: number;
   volume: number;
   shuffle: boolean;
   repeatMode: RepeatMode;
@@ -113,6 +115,7 @@ interface MusicState {
   cycleRepeatMode: () => void;
   toggleLike: (track: Track) => Promise<void>;
   setLyricsOpen: (open: boolean) => void;
+  loadLyricsForCurrent: () => Promise<void>;
   setQueueOpen: (open: boolean) => void;
 }
 
@@ -145,12 +148,14 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   selectedTrack: null,
   selectedStream: null,
   selectedLyrics: null,
+  lyricsLoading: false,
   lyricsOpen: false,
   queueOpen: false,
   isPlaying: false,
   isBuffering: false,
   positionMs: 0,
   durationMs: 0,
+  lastSeekAt: 0,
   volume: 0.72,
   shuffle: false,
   repeatMode: "off",
@@ -201,6 +206,9 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       unlisteners.push(
         await listen<AudioProgressEvent>("audio-progress", (event) => {
           const p = event.payload;
+          if (Date.now() - get().lastSeekAt < 350) {
+            return;
+          }
           set({
             positionMs: p.positionMs,
             durationMs: p.durationMs > 0 ? p.durationMs : get().durationMs,
@@ -420,37 +428,28 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     const settings = nextSettings ?? get().waveSettings;
     set({ waveSettings: settings, loading: true, seenWaveIds: [] });
 
-    const seen = new Set<string>();
-    const collected: Track[] = [];
-    let lastBatchId = "";
-    let lastTrackId: string | null = null;
-
     try {
-      for (let i = 0; i < 3; i++) {
-        const session: WaveSession = await invoke<WaveSession>(
-          "yandex_wave_tracks",
-          {
-            settings,
-            lastTrackId,
-            applySettings: i === 0 && applySettings,
-          }
-        );
-        lastBatchId = session.batchId;
-        if (session.tracks.length === 0) break;
-        lastTrackId = session.tracks[session.tracks.length - 1].id;
-        for (const t of session.tracks) {
-          if (!seen.has(t.id)) {
-            seen.add(t.id);
-            collected.push(t);
-          }
+      const first: WaveSession = await invoke<WaveSession>(
+        "yandex_wave_tracks",
+        {
+          settings,
+          lastTrackId: null,
+          applySettings,
         }
-      }
-      const synced = syncLikedFlags(collected, get().likedTracks);
+      );
+      const seen = new Set<string>(first.tracks.map((t) => t.id));
+      const synced = syncLikedFlags(first.tracks, get().likedTracks);
       set({
-        waveSession: { batchId: lastBatchId, tracks: synced, settings },
+        waveSession: { batchId: first.batchId, tracks: synced, settings },
         seenWaveIds: Array.from(seen),
         loading: false,
       });
+
+      // Background top-up so wave shows ~15 tracks without blocking UI
+      get()
+        .loadMoreWave()
+        .then(() => get().loadMoreWave())
+        .catch(() => {});
     } catch {
       set({ loading: false });
     }
@@ -586,6 +585,11 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       playbackError: null,
     });
 
+    // Load lyrics in parallel instead of waiting for audio file download
+    if (get().lyricsOpen) {
+      get().loadLyricsForCurrent().catch(() => {});
+    }
+
     try {
       const stream = await invoke<StreamSource>("audio_play_track", {
         trackId: track.id,
@@ -612,17 +616,6 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       }
       if (nextQueue.length - nextIndex <= 3) {
         get().loadMoreWave();
-      }
-    }
-
-    if (get().lyricsOpen) {
-      try {
-        const lyrics = await invoke<Lyrics | null>("yandex_get_lyrics", {
-          trackId: track.id,
-        });
-        set({ selectedLyrics: lyrics });
-      } catch {
-        set({ selectedLyrics: null });
       }
     }
   },
@@ -711,9 +704,13 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   },
 
   seek: async (ms) => {
-    set({ positionMs: ms });
+    const clamped = Math.max(
+      0,
+      get().durationMs > 0 ? Math.min(ms, get().durationMs) : ms
+    );
+    set({ positionMs: clamped, lastSeekAt: Date.now() });
     try {
-      await invoke("audio_seek", { positionMs: Math.max(0, Math.round(ms)) });
+      await invoke("audio_seek", { positionMs: Math.round(clamped) });
     } catch {
       // ignore
     }
@@ -779,18 +776,25 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     }
   },
 
+  loadLyricsForCurrent: async () => {
+    const track = get().selectedTrack;
+    if (!track) return;
+    set({ lyricsLoading: true });
+    try {
+      const lyrics = await invoke<Lyrics | null>("yandex_get_lyrics", {
+        trackId: track.id,
+      });
+      set({ selectedLyrics: lyrics, lyricsLoading: false });
+    } catch {
+      set({ selectedLyrics: null, lyricsLoading: false });
+    }
+  },
+
   setLyricsOpen: async (open) => {
     set({ lyricsOpen: open, queueOpen: open ? false : get().queueOpen });
     const track = get().selectedTrack;
     if (open && track && !get().selectedLyrics) {
-      try {
-        const lyrics = await invoke<Lyrics | null>("yandex_get_lyrics", {
-          trackId: track.id,
-        });
-        set({ selectedLyrics: lyrics });
-      } catch {
-        set({ selectedLyrics: null });
-      }
+      await get().loadLyricsForCurrent();
     }
   },
 
