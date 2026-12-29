@@ -16,6 +16,7 @@ import {
   LogIn,
   Maximize2,
   Minimize2,
+  Minus,
   Music2,
   Pause,
   PictureInPicture2,
@@ -31,6 +32,7 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
+  Square,
   Trash2,
   Users,
   Volume2,
@@ -96,6 +98,7 @@ function TrackTable({
   onToggleLike,
   onAddToPlaylist,
   onDownload,
+  onStartWave,
   onRemove,
   removeLabel = "Удалить",
   downloadedIds,
@@ -109,6 +112,7 @@ function TrackTable({
   onToggleLike: (t: Track) => void;
   onAddToPlaylist?: (t: Track) => void;
   onDownload?: (t: Track) => void;
+  onStartWave?: (t: Track) => void;
   onRemove?: (t: Track) => void;
   removeLabel?: string;
   downloadedIds?: Set<string>;
@@ -143,7 +147,7 @@ function TrackTable({
       }}
     >
       <div
-        className="grid grid-cols-[36px_1fr_180px_54px_112px] items-center border-b px-3 py-1.5 text-[10.5px] font-medium uppercase tracking-wider"
+        className="grid grid-cols-[36px_1fr_180px_54px_138px] items-center border-b px-3 py-1.5 text-[10.5px] font-medium uppercase tracking-wider"
         style={{
           borderColor: "var(--av-border)",
           color: "var(--av-text-subtle)",
@@ -172,7 +176,7 @@ function TrackTable({
                   onSelect(track);
                 }
               }}
-              className={`av-track-row grid cursor-pointer grid-cols-[36px_1fr_180px_54px_112px] items-center px-3 text-[12.5px] ${
+              className={`av-track-row grid cursor-pointer grid-cols-[36px_1fr_180px_54px_138px] items-center px-3 text-[12.5px] ${
                 active ? "av-track-row-active" : ""
               }`}
             >
@@ -241,6 +245,20 @@ function TrackTable({
                     fill={track.liked ? "currentColor" : "none"}
                   />
                 </button>
+                {onStartWave && (
+                  <button
+                    type="button"
+                    aria-label="Волна по треку"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onStartWave(track);
+                    }}
+                    className="av-icon-btn h-6 w-6"
+                    title="Запустить волну по этому треку"
+                  >
+                    <Radio className="h-3.5 w-3.5" />
+                  </button>
+                )}
                 {onAddToPlaylist && (
                   <button
                     type="button"
@@ -480,20 +498,29 @@ export function MainWindow() {
       music.searchResult.artists.length > 0 ||
       music.searchResult.playlists.length > 0);
 
+  const startWaveFromTrack = (track: Track) => {
+    setSection("wave");
+    music.startWaveByTrack(track);
+  };
+
   if (miniMode) {
     return (
       <div
-        className="flex h-screen w-screen select-none flex-col justify-between overflow-hidden p-3"
-        style={{ background: "var(--av-player)", color: "var(--av-text)" }}
+        className="flex h-screen w-screen select-none flex-col justify-between overflow-hidden border p-3"
+        style={{
+          background: "var(--av-player)",
+          color: "var(--av-text)",
+          borderColor: "var(--av-border-strong)",
+        }}
       >
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5" data-tauri-drag-region>
           <CoverThumb
             src={music.selectedTrack?.coverUrl}
             alt={music.selectedTrack?.title ?? ""}
             sizeClass="h-11 w-11"
             iconSizeClass="h-5 w-5"
           />
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1" data-tauri-drag-region>
             <div className="truncate text-[12.5px] font-semibold">
               {music.selectedTrack?.title ?? "Ничего не выбрано"}
             </div>
@@ -532,6 +559,15 @@ export function MainWindow() {
             className="av-icon-btn h-7 w-7 shrink-0"
           >
             <Maximize2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label="Закрыть"
+            title="Свернуть в трей"
+            onClick={() => invoke("window_close").catch(() => {})}
+            className="av-icon-btn h-7 w-7 shrink-0 hover:!bg-[#dc2626] hover:!text-white"
+          >
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
 
@@ -609,6 +645,71 @@ export function MainWindow() {
       className="flex h-screen w-screen flex-col overflow-hidden"
       style={{ background: "var(--av-bg)", color: "var(--av-text)" }}
     >
+      {/* Unified custom titlebar */}
+      <header
+        data-tauri-drag-region
+        onDoubleClick={() => invoke("window_toggle_maximize").catch(() => {})}
+        className="flex h-[34px] shrink-0 select-none items-center justify-between border-b"
+        style={{
+          background: "var(--av-sidebar)",
+          borderColor: "var(--av-border)",
+        }}
+      >
+        <div
+          data-tauri-drag-region
+          className="flex h-full w-[216px] shrink-0 items-center justify-between border-r px-3.5"
+          style={{ borderColor: "var(--av-border)" }}
+        >
+          <div className="flex items-center gap-2" data-tauri-drag-region>
+            <span
+              className="h-2.5 w-2.5 rounded-[2px]"
+              style={{ background: "var(--av-accent)" }}
+            />
+            <span className="text-[12px] font-semibold tracking-tight">
+              AVERO MUSIC
+            </span>
+          </div>
+          <span
+            className="text-[10px] tabular-nums"
+            style={{ color: "var(--av-text-subtle)" }}
+          >
+            0.1
+          </span>
+        </div>
+
+        <div data-tauri-drag-region className="h-full flex-1" />
+
+        <div className="flex h-full shrink-0 items-center">
+          <button
+            type="button"
+            aria-label="Свернуть"
+            onClick={() => invoke("window_minimize").catch(() => {})}
+            className="flex h-full w-11 cursor-pointer items-center justify-center transition-colors hover:bg-[var(--av-hover)]"
+            style={{ color: "var(--av-text-muted)" }}
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label="Развернуть"
+            onClick={() => invoke("window_toggle_maximize").catch(() => {})}
+            className="flex h-full w-11 cursor-pointer items-center justify-center transition-colors hover:bg-[var(--av-hover)]"
+            style={{ color: "var(--av-text-muted)" }}
+          >
+            <Square className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            aria-label="Закрыть"
+            onClick={() => invoke("window_close").catch(() => {})}
+            className="flex h-full w-11 cursor-pointer items-center justify-center transition-colors hover:bg-[#dc2626] hover:text-white"
+            style={{ color: "var(--av-text-muted)" }}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </header>
+
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Sidebar */}
         <aside
@@ -618,28 +719,6 @@ export function MainWindow() {
             borderColor: "var(--av-border)",
           }}
         >
-          {/* Brand */}
-          <div
-            className="flex items-center justify-between border-b px-3.5 py-3"
-            style={{ borderColor: "var(--av-border)" }}
-          >
-            <div className="flex items-center gap-2">
-              <span
-                className="h-2.5 w-2.5 rounded-[2px]"
-                style={{ background: "var(--av-accent)" }}
-              />
-              <span className="text-[12.5px] font-semibold tracking-tight">
-                AVERO MUSIC
-              </span>
-            </div>
-            <span
-              className="text-[10px] tabular-nums"
-              style={{ color: "var(--av-text-subtle)" }}
-            >
-              0.1
-            </span>
-          </div>
-
           {/* Search trigger */}
           <div className="px-2.5 pt-2.5 pb-2">
             <button
@@ -889,6 +968,7 @@ export function MainWindow() {
                     }
                     onToggleLike={music.toggleLike}
                     onAddToPlaylist={setPlaylistModalTrack}
+                    onStartWave={startWaveFromTrack}
                     onDownload={music.downloadTrack}
                     downloadedIds={downloadedIds}
                     downloadingIds={downloadingIds}
@@ -904,43 +984,68 @@ export function MainWindow() {
                 className="flex flex-wrap items-center justify-between gap-2 border-b pb-3"
                 style={{ borderColor: "var(--av-border)" }}
               >
-                <h1 className="text-[18px] font-semibold tracking-tight">
-                  Моя волна
-                </h1>
+                <div className="min-w-0">
+                  <h1 className="text-[18px] font-semibold tracking-tight">
+                    {music.waveSeedLabel ? "Волна по треку" : "Моя волна"}
+                  </h1>
+                  {music.waveSeedLabel && (
+                    <div
+                      className="mt-0.5 truncate text-[11.5px]"
+                      style={{ color: "var(--av-text-muted)" }}
+                    >
+                      {music.waveSeedLabel}
+                    </div>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    aria-label="Настроение волны"
-                    value={music.waveSettings.mood ?? "all"}
-                    onChange={(e) =>
-                      music.loadWave(
-                        { ...music.waveSettings, mood: e.target.value },
-                        true
-                      )
-                    }
-                    className="av-select"
-                  >
-                    <option value="all">Настроение: Любое</option>
-                    <option value="active">Бодрое</option>
-                    <option value="fun">Весёлое</option>
-                    <option value="calm">Спокойное</option>
-                    <option value="sad">Грустное</option>
-                  </select>
-                  <select
-                    aria-label="Характер волны"
-                    value={music.waveSettings.character ?? "default"}
-                    onChange={(e) =>
-                      music.loadWave(
-                        { ...music.waveSettings, character: e.target.value },
-                        true
-                      )
-                    }
-                    className="av-select"
-                  >
-                    <option value="default">Характер: Обычный</option>
-                    <option value="favorite">Любимое</option>
-                    <option value="discover">Незнакомое</option>
-                    <option value="popular">Популярное</option>
-                  </select>
+                  {music.waveSeedLabel ? (
+                    <button
+                      type="button"
+                      onClick={() => music.resetToPersonalWave()}
+                      className="av-btn"
+                    >
+                      К Моей волне
+                    </button>
+                  ) : (
+                    <>
+                      <select
+                        aria-label="Настроение волны"
+                        value={music.waveSettings.mood ?? "all"}
+                        onChange={(e) =>
+                          music.loadWave(
+                            { ...music.waveSettings, mood: e.target.value },
+                            true
+                          )
+                        }
+                        className="av-select"
+                      >
+                        <option value="all">Настроение: Любое</option>
+                        <option value="active">Бодрое</option>
+                        <option value="fun">Весёлое</option>
+                        <option value="calm">Спокойное</option>
+                        <option value="sad">Грустное</option>
+                      </select>
+                      <select
+                        aria-label="Характер волны"
+                        value={music.waveSettings.character ?? "default"}
+                        onChange={(e) =>
+                          music.loadWave(
+                            {
+                              ...music.waveSettings,
+                              character: e.target.value,
+                            },
+                            true
+                          )
+                        }
+                        className="av-select"
+                      >
+                        <option value="default">Характер: Обычный</option>
+                        <option value="favorite">Любимое</option>
+                        <option value="discover">Незнакомое</option>
+                        <option value="popular">Популярное</option>
+                      </select>
+                    </>
+                  )}
                   <button
                     type="button"
                     disabled={music.loading}
@@ -972,6 +1077,7 @@ export function MainWindow() {
                     }
                     onToggleLike={music.toggleLike}
                     onAddToPlaylist={setPlaylistModalTrack}
+                    onStartWave={startWaveFromTrack}
                     onDownload={music.downloadTrack}
                     downloadedIds={downloadedIds}
                     downloadingIds={downloadingIds}
@@ -1289,6 +1395,7 @@ export function MainWindow() {
                     }
                     onToggleLike={music.toggleLike}
                     onAddToPlaylist={setPlaylistModalTrack}
+                    onStartWave={startWaveFromTrack}
                     onDownload={music.downloadTrack}
                     downloadedIds={downloadedIds}
                     downloadingIds={downloadingIds}
@@ -1662,26 +1769,37 @@ export function MainWindow() {
             </div>
           </div>
           {music.selectedTrack && (
-            <button
-              type="button"
-              aria-label={
-                music.selectedTrack.liked
-                  ? "Убрать из любимых"
-                  : "Добавить в любимые"
-              }
-              onClick={() => music.toggleLike(music.selectedTrack!)}
-              className="av-icon-btn h-7 w-7"
-              style={{
-                color: music.selectedTrack.liked
-                  ? "var(--av-accent)"
-                  : "var(--av-text-subtle)",
-              }}
-            >
-              <Heart
-                className="h-3.5 w-3.5"
-                fill={music.selectedTrack.liked ? "currentColor" : "none"}
-              />
-            </button>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                aria-label={
+                  music.selectedTrack.liked
+                    ? "Убрать из любимых"
+                    : "Добавить в любимые"
+                }
+                onClick={() => music.toggleLike(music.selectedTrack!)}
+                className="av-icon-btn h-7 w-7"
+                style={{
+                  color: music.selectedTrack.liked
+                    ? "var(--av-accent)"
+                    : "var(--av-text-subtle)",
+                }}
+              >
+                <Heart
+                  className="h-3.5 w-3.5"
+                  fill={music.selectedTrack.liked ? "currentColor" : "none"}
+                />
+              </button>
+              <button
+                type="button"
+                aria-label="Волна по этому треку"
+                title="Волна по этому треку"
+                onClick={() => startWaveFromTrack(music.selectedTrack!)}
+                className="av-icon-btn h-7 w-7"
+              >
+                <Radio className="h-3.5 w-3.5" />
+              </button>
+            </div>
           )}
         </div>
 

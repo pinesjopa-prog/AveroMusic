@@ -274,10 +274,15 @@ impl YandexProvider {
         settings: WaveSettings,
         last_track_id: Option<&str>,
         apply_settings: bool,
+        station: Option<&str>,
     ) -> Result<WaveSession, ProviderError> {
         let sess = self.session().await?;
+        let station_id = station
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("user:onyourwave");
 
-        if apply_settings {
+        if apply_settings && station_id == "user:onyourwave" {
             let payload = json!({
                 "moodEnergy": settings.mood.as_deref().unwrap_or("all"),
                 "diversity": settings.character.as_deref().unwrap_or("default"),
@@ -296,9 +301,9 @@ impl YandexProvider {
 
         let path = match last_track_id {
             Some(id) if !id.is_empty() => {
-                format!("/rotor/station/user:onyourwave/tracks?queue={id}")
+                format!("/rotor/station/{station_id}/tracks?queue={id}")
             }
-            _ => "/rotor/station/user:onyourwave/tracks".to_string(),
+            _ => format!("/rotor/station/{station_id}/tracks"),
         };
 
         let json = self.get_json(&path, &sess.token).await?;
@@ -314,7 +319,7 @@ impl YandexProvider {
 
         if last_track_id.is_none() && !batch_id.is_empty() {
             let _ = self
-                .wave_send_feedback(&batch_id, "radioStarted", None, None)
+                .wave_send_feedback(&batch_id, "radioStarted", None, None, Some(station_id))
                 .await;
         }
 
@@ -489,8 +494,13 @@ impl YandexProvider {
         feedback_type: &str,
         track_id: Option<&str>,
         total_played_seconds: Option<f64>,
+        station: Option<&str>,
     ) -> Result<(), ProviderError> {
         let sess = self.session().await?;
+        let station_id = station
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("user:onyourwave");
         let mut payload = json!({
             "type": feedback_type,
             "timestamp": now_iso_approx(),
@@ -505,7 +515,7 @@ impl YandexProvider {
         let resp = self
             .client
             .post(format!(
-                "{API_BASE}/rotor/station/user:onyourwave/feedback?batch-id={batch_id}"
+                "{API_BASE}/rotor/station/{station_id}/feedback?batch-id={batch_id}"
             ))
             .header("Authorization", format!("OAuth {}", sess.token))
             .header("X-Yandex-Music-Client", CLIENT_HEADER)

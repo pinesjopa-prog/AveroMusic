@@ -397,6 +397,7 @@ async fn yandex_wave_tracks(
     settings: WaveSettings,
     last_track_id: Option<String>,
     apply_settings: Option<bool>,
+    station: Option<String>,
 ) -> Result<WaveSession, String> {
     let hide = state.config.get().content.hide_podcasts_and_audiobooks;
     let mut session = state
@@ -405,6 +406,7 @@ async fn yandex_wave_tracks(
             settings,
             last_track_id.as_deref(),
             apply_settings.unwrap_or(false),
+            station.as_deref(),
         )
         .await
         .map_err(String::from)?;
@@ -519,6 +521,7 @@ async fn yandex_wave_feedback(
     feedback_type: String,
     track_id: Option<String>,
     total_played_seconds: Option<f64>,
+    station: Option<String>,
 ) -> Result<(), String> {
     state
         .yandex
@@ -527,6 +530,7 @@ async fn yandex_wave_feedback(
             &feedback_type,
             track_id.as_deref(),
             total_played_seconds,
+            station.as_deref(),
         )
         .await
         .map_err(String::from)
@@ -832,8 +836,8 @@ fn set_mini_player(app: AppHandle, enabled: bool) -> Result<(), String> {
         return Err("Главное окно не найдено".to_string());
     };
     if enabled {
-        let _ = window.set_min_size(Some(LogicalSize::new(360.0, 128.0)));
-        let _ = window.set_size(LogicalSize::new(400.0, 138.0));
+        let _ = window.set_min_size(Some(LogicalSize::new(340.0, 108.0)));
+        let _ = window.set_size(LogicalSize::new(380.0, 118.0));
         let _ = window.set_resizable(false);
         let _ = window.set_always_on_top(true);
         let _ = window.set_zoom(1.0);
@@ -845,6 +849,31 @@ fn set_mini_player(app: AppHandle, enabled: bool) -> Result<(), String> {
         apply_main_zoom(&app);
     }
     Ok(())
+}
+
+#[tauri::command]
+fn window_minimize(app: AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.minimize();
+    }
+}
+
+#[tauri::command]
+fn window_toggle_maximize(app: AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        if window.is_maximized().unwrap_or(false) {
+            let _ = window.unmaximize();
+        } else {
+            let _ = window.maximize();
+        }
+    }
+}
+
+#[tauri::command]
+fn window_close(app: AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.close();
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1050,7 +1079,10 @@ pub fn run() {
             integrations_clear_track,
             discord_get_status,
             extract_cover_accent,
-            set_mini_player
+            set_mini_player,
+            window_minimize,
+            window_toggle_maximize,
+            window_close
         ])
         .run(tauri::generate_context!())
         .expect("error while running Avero Music");

@@ -71,6 +71,8 @@ interface MusicState {
   likedArtists: Artist[];
   waveSession: WaveSession | null;
   waveSettings: WaveSettings;
+  waveStation: string;
+  waveSeedLabel: string | null;
   waveLoadingMore: boolean;
   seenWaveIds: string[];
   searchQuery: string;
@@ -120,6 +122,8 @@ interface MusicState {
   loadLikedArtists: () => Promise<void>;
   loadWave: (settings?: WaveSettings, applySettings?: boolean) => Promise<void>;
   loadMoreWave: () => Promise<void>;
+  startWaveByTrack: (track: Track) => Promise<void>;
+  resetToPersonalWave: () => Promise<void>;
   setSearchQuery: (q: string) => void;
   runSearch: (q: string) => Promise<void>;
 
@@ -156,6 +160,8 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   likedArtists: [],
   waveSession: null,
   waveSettings: { mood: "all", character: "default", language: "any" },
+  waveStation: "user:onyourwave",
+  waveSeedLabel: null,
   waveLoadingMore: false,
   seenWaveIds: [],
   searchQuery: "",
@@ -471,6 +477,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   loadWave: async (nextSettings, applySettings = false) => {
     if (!get().account) return;
     const settings = nextSettings ?? get().waveSettings;
+    const station = get().waveStation || "user:onyourwave";
     set({ waveSettings: settings, loading: true, seenWaveIds: [] });
 
     try {
@@ -479,7 +486,8 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         {
           settings,
           lastTrackId: null,
-          applySettings,
+          applySettings: applySettings && station === "user:onyourwave",
+          station,
         }
       );
       const seen = new Set<string>(first.tracks.map((t) => t.id));
@@ -490,7 +498,6 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         loading: false,
       });
 
-      // Background top-up so wave shows ~15 tracks without blocking UI
       get()
         .loadMoreWave()
         .then(() => get().loadMoreWave())
@@ -500,9 +507,68 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     }
   },
 
+  startWaveByTrack: async (track) => {
+    if (!get().account) return;
+    const station = `track:${track.id}`;
+    const artist =
+      track.artists.map((a) => a.name).join(", ") || "Неизвестный исполнитель";
+    set({
+      waveStation: station,
+      waveSeedLabel: `${track.title} — ${artist}`,
+      waveSession: null,
+      seenWaveIds: [track.id],
+      loading: true,
+    });
+
+    try {
+      const first: WaveSession = await invoke<WaveSession>(
+        "yandex_wave_tracks",
+        {
+          settings: get().waveSettings,
+          lastTrackId: null,
+          applySettings: false,
+          station,
+        }
+      );
+      const seen = new Set<string>([track.id, ...first.tracks.map((t) => t.id)]);
+      const synced = syncLikedFlags(first.tracks, get().likedTracks);
+      set({
+        waveSession: {
+          batchId: first.batchId,
+          tracks: synced,
+          settings: get().waveSettings,
+        },
+        seenWaveIds: Array.from(seen),
+        loading: false,
+      });
+
+      if (synced.length > 0) {
+        get().playTrack(synced[0], synced, "wave");
+      }
+      get()
+        .loadMoreWave()
+        .then(() => get().loadMoreWave())
+        .catch(() => {});
+    } catch (e) {
+      set({ loading: false });
+      get().showNotice(`Не удалось запустить волну по треку: ${String(e)}`);
+    }
+  },
+
+  resetToPersonalWave: async () => {
+    set({ waveStation: "user:onyourwave", waveSeedLabel: null });
+    await get().loadWave(get().waveSettings, false);
+  },
+
   loadMoreWave: async () => {
-    const { account, waveLoadingMore, waveSession, waveSettings, seenWaveIds } =
-      get();
+    const {
+      account,
+      waveLoadingMore,
+      waveSession,
+      waveSettings,
+      waveStation,
+      seenWaveIds,
+    } = get();
     if (!account || waveLoadingMore) return;
     set({ waveLoadingMore: true });
 
@@ -518,6 +584,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         settings: waveSettings,
         lastTrackId,
         applySettings: false,
+        station: waveStation || "user:onyourwave",
       });
       const fresh: Track[] = [];
       for (const t of more.tracks) {
@@ -674,6 +741,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
           feedbackType: "trackStarted",
           trackId: track.id,
           totalPlayedSeconds: null,
+          station: get().waveStation,
         }).catch(() => {});
       }
       if (nextQueue.length - nextIndex <= 3) {
@@ -724,6 +792,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
         feedbackType: auto ? "trackFinished" : "skip",
         trackId: selectedTrack.id,
         totalPlayedSeconds: positionMs / 1000,
+        station: get().waveStation,
       }).catch(() => {});
     }
 
