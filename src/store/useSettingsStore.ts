@@ -15,20 +15,29 @@ const FONT_MAP: Record<FontFamily, string> = {
   mono: `"JetBrains Mono", "Cascadia Code", Consolas, monospace`,
 };
 
-export function applyAppearanceToDom(appearance: AppearanceSettings) {
+export function applyAppearanceToDom(
+  appearance: AppearanceSettings,
+  dynamicAccent?: string | null
+) {
   const root = document.documentElement;
   root.dataset.theme = appearance.theme;
   root.dataset.density = appearance.density;
   root.dataset.radius = appearance.borderRadius;
   root.dataset.pattern = appearance.backgroundPattern;
-  root.style.setProperty("--av-accent", appearance.accentColor);
+  const resolvedAccent =
+    appearance.accentFromCover && dynamicAccent
+      ? dynamicAccent
+      : appearance.accentColor;
+  root.style.setProperty("--av-accent", resolvedAccent);
   root.style.setProperty("--av-font", FONT_MAP[appearance.fontFamily] ?? FONT_MAP.system);
 }
 
 interface SettingsState {
   settings: AppSettings;
+  dynamicAccent: string | null;
   loaded: boolean;
   init: () => Promise<() => void>;
+  setDynamicAccent: (color: string | null) => void;
   updateSettings: (next: AppSettings) => Promise<void>;
   patchSettings: (partial: {
     appearance?: Partial<AppSettings["appearance"]>;
@@ -41,13 +50,19 @@ interface SettingsState {
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   settings: DEFAULT_SETTINGS,
+  dynamicAccent: null,
   loaded: false,
 
+  setDynamicAccent: (color) => {
+    set({ dynamicAccent: color });
+    applyAppearanceToDom(get().settings.appearance, color);
+  },
+
   init: async () => {
-    applyAppearanceToDom(DEFAULT_SETTINGS.appearance);
+    applyAppearanceToDom(DEFAULT_SETTINGS.appearance, null);
     try {
       const current = await invoke<AppSettings>("get_settings");
-      applyAppearanceToDom(current.appearance);
+      applyAppearanceToDom(current.appearance, get().dynamicAccent);
       set({ settings: current, loaded: true });
     } catch {
       set({ loaded: true });
@@ -56,7 +71,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     let unlisten: (() => void) | undefined;
     try {
       unlisten = await listen<AppSettings>("settings-updated", (event) => {
-        applyAppearanceToDom(event.payload.appearance);
+        applyAppearanceToDom(event.payload.appearance, get().dynamicAccent);
         set({ settings: event.payload, loaded: true });
       });
     } catch {
@@ -69,11 +84,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   updateSettings: async (next) => {
-    applyAppearanceToDom(next.appearance);
+    applyAppearanceToDom(next.appearance, get().dynamicAccent);
     set({ settings: next });
     try {
       const saved = await invoke<AppSettings>("update_settings", { settings: next });
-      applyAppearanceToDom(saved.appearance);
+      applyAppearanceToDom(saved.appearance, get().dynamicAccent);
       set({ settings: saved });
     } catch {
       // Keep local preview state if backend unavailable

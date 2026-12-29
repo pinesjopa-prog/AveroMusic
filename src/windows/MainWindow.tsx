@@ -667,7 +667,10 @@ export function MainWindow() {
               Слушать
             </div>
             <div className="mb-3 flex flex-col gap-0.5">
-              {DISCOVER_ITEMS.map(({ id, label, icon: Icon }) => {
+              {DISCOVER_ITEMS.filter(
+                (item) =>
+                  !settings.appearance.hiddenNavItems?.includes(item.id)
+              ).map(({ id, label, icon: Icon }) => {
                 const active = section === id;
                 return (
                   <button
@@ -700,7 +703,10 @@ export function MainWindow() {
               Медиатека
             </div>
             <div className="flex flex-col gap-0.5">
-              {LIBRARY_ITEMS.map(({ id, label, icon: Icon }) => {
+              {LIBRARY_ITEMS.filter(
+                (item) =>
+                  !settings.appearance.hiddenNavItems?.includes(item.id)
+              ).map(({ id, label, icon: Icon }) => {
                 const active = section === id;
                 return (
                   <button

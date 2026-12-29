@@ -15,6 +15,7 @@ export interface AppearanceSettings {
   borderRadius: BorderRadius;
   uiScale: number;
   autoScale: boolean;
+  hiddenNavItems: string[];
 }
 
 export interface ContentSettings {
@@ -57,6 +58,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     borderRadius: "sharp",
     uiScale: 1.05,
     autoScale: true,
+    hiddenNavItems: [],
   },
   content: {
     hidePodcastsAndAudiobooks: true,
@@ -73,7 +75,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   integrations: {
     discordRpcEnabled: true,
-    discordClientId: "1322792488816906240",
+    discordClientId: "1587325669983920230",
     minimizeToTray: true,
     globalHotkeysEnabled: true,
   },

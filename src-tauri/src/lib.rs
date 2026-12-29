@@ -713,6 +713,120 @@ fn integrations_clear_track(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+fn discord_get_status(state: State<'_, AppState>) -> String {
+    state.discord.status()
+}
+
+#[tauri::command]
+async fn extract_cover_accent(state: State<'_, AppState>, url: String) -> Result<Option<String>, String> {
+    if url.trim().is_empty() {
+        return Ok(None);
+    }
+    let Ok(resp) = state.http.get(&url).send().await else {
+        return Ok(None);
+    };
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    let Ok(bytes) = resp.bytes().await else {
+        return Ok(None);
+    };
+    let Ok(img) = image::load_from_memory(&bytes) else {
+        return Ok(None);
+    };
+    let rgb = img.to_rgb8();
+    let (w, h) = rgb.dimensions();
+    if w == 0 || h == 0 {
+        return Ok(None);
+    }
+
+    let step = ((w.max(h) / 48).max(1)) as usize;
+    let mut best_score = 0.0_f32;
+    let mut best_hsl: Option<(f32, f32, f32)> = None;
+
+    for y in (0..h as usize).step_by(step) {
+        for x in (0..w as usize).step_by(step) {
+            let p = rgb.get_pixel(x as u32, y as u32);
+            let (hue, sat, lit) = rgb_to_hsl(p[0], p[1], p[2]);
+            if lit < 0.15 || lit > 0.88 || sat < 0.18 {
+                continue;
+            }
+            let score = sat * (1.0 - (lit - 0.5).abs());
+            if score > best_score {
+                best_score = score;
+                best_hsl = Some((hue, sat, lit));
+            }
+        }
+    }
+
+    let Some((hue, sat, lit)) = best_hsl else {
+        return Ok(None);
+    };
+    let (r, g, b) = hsl_to_rgb(hue, sat.clamp(0.45, 0.82), lit.clamp(0.48, 0.60));
+    Ok(Some(format!("#{r:02x}{g:02x}{b:02x}")))
+}
+
+fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let r = r as f32 / 255.0;
+    let g = g as f32 / 255.0;
+    let b = b as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5;
+    if (max - min).abs() < f32::EPSILON {
+        return (0.0, 0.0, l);
+    }
+    let d = max - min;
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let h = if (max - r).abs() < f32::EPSILON {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if (max - g).abs() < f32::EPSILON {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    (h / 6.0, s, l)
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
+    let hue2rgb = |p: f32, q: f32, mut t: f32| -> f32 {
+        if t < 0.0 {
+            t += 1.0;
+        }
+        if t > 1.0 {
+            t -= 1.0;
+        }
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    if s.abs() < f32::EPSILON {
+        let v = (l * 255.0).round() as u8;
+        return (v, v, v);
+    }
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let p = 2.0 * l - q;
+    let r = (hue2rgb(p, q, h + 1.0 / 3.0) * 255.0).round() as u8;
+    let g = (hue2rgb(p, q, h) * 255.0).round() as u8;
+    let b = (hue2rgb(p, q, h - 1.0 / 3.0) * 255.0).round() as u8;
+    (r, g, b)
+}
+
+#[tauri::command]
 fn set_mini_player(app: AppHandle, enabled: bool) -> Result<(), String> {
     let Some(window) = app.get_webview_window("main") else {
         return Err("Главное окно не найдено".to_string());
@@ -927,6 +1041,8 @@ pub fn run() {
             audio_list_devices,
             integrations_update_track,
             integrations_clear_track,
+            discord_get_status,
+            extract_cover_accent,
             set_mini_player
         ])
         .run(tauri::generate_context!())

@@ -2,6 +2,7 @@
 name = "avero-music"
 version = "0.1.0"
 edition = "2021"
+description = "Avero Music"
 
 [lib]
 name = "avero_music_lib"
@@ -29,3 +30,4 @@ url = "2"
 cpal = "0.15"
 symphonia = { version = "0.5", features = ["flac", "mp3", "aac", "isomp4", "ogg", "vorbis", "pcm"] }
 lofty = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

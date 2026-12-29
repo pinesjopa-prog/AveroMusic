@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Check,
+  Download,
   Palette,
   Layers,
   SlidersHorizontal,
@@ -9,6 +10,7 @@ import {
   RotateCcw,
   LogIn,
   LogOut,
+  Upload,
 } from "lucide-react";
 import { useSettingsStore } from "../store/useSettingsStore";
 import { useMusicStore } from "../store/useMusicStore";
@@ -144,8 +146,11 @@ export function SettingsView() {
     sizeBytes: number;
     limitMb: number;
   } | null>(null);
+  const [discordStatus, setDiscordStatus] = useState("");
+  const [themeNotice, setThemeNotice] = useState<string | null>(null);
   const [tokenInput, setTokenInput] = useState("");
   const [savedFlash, setSavedFlash] = useState(false);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     invoke<ProviderInfo[]>("list_providers")
@@ -165,6 +170,11 @@ export function SettingsView() {
       )
         .then(setCacheStats)
         .catch(() => setCacheStats(null));
+    }
+    if (tab === "integrations") {
+      invoke<string>("discord_get_status")
+        .then(setDiscordStatus)
+        .catch(() => setDiscordStatus(""));
     }
   }, [tab]);
 
@@ -541,6 +551,132 @@ export function SettingsView() {
                   Также работают Ctrl + / Ctrl - / Ctrl 0
                 </p>
               </div>
+            </div>
+
+            <div className="av-surface space-y-2.5 p-4">
+              <div className="text-[12px] font-medium">Разделы сайдбара</div>
+              <p
+                className="text-[11px]"
+                style={{ color: "var(--av-text-muted)" }}
+              >
+                Нажмите на раздел, чтобы скрыть или показать его в боковой
+                панели.
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { id: "wave", label: "Моя волна" },
+                  { id: "search", label: "Поиск" },
+                  { id: "likes", label: "Любимые треки" },
+                  { id: "playlists", label: "Плейлисты" },
+                  { id: "albums", label: "Альбомы" },
+                  { id: "artists", label: "Исполнители" },
+                  { id: "downloads", label: "Загрузки" },
+                ].map((item) => {
+                  const hidden =
+                    appearance.hiddenNavItems?.includes(item.id) ?? false;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        const current = appearance.hiddenNavItems ?? [];
+                        const next = hidden
+                          ? current.filter((x) => x !== item.id)
+                          : [...current, item.id];
+                        applyPatch({ appearance: { hiddenNavItems: next } });
+                      }}
+                      className="cursor-pointer border px-2.5 py-1 text-[12px] transition-colors hover:bg-[var(--av-hover)]"
+                      style={{
+                        borderRadius: "var(--av-radius)",
+                        borderColor: hidden
+                          ? "var(--av-border)"
+                          : "var(--av-accent)",
+                        background: hidden
+                          ? "transparent"
+                          : "var(--av-accent-soft)",
+                        color: hidden
+                          ? "var(--av-text-subtle)"
+                          : "var(--av-text)",
+                        textDecoration: hidden ? "line-through" : "none",
+                      }}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="av-surface space-y-2.5 p-4">
+              <div className="text-[12px] font-medium">
+                Экспорт и импорт темы (JSON)
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const payload = JSON.stringify(
+                      { version: 1, appearance },
+                      null,
+                      2
+                    );
+                    const blob = new Blob([payload], {
+                      type: "application/json",
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = "avero-theme.json";
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    setThemeNotice("Тема экспортирована в avero-theme.json");
+                  }}
+                  className="av-btn"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Экспортировать JSON</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => importInputRef.current?.click()}
+                  className="av-btn"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Импортировать JSON</span>
+                </button>
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    try {
+                      const text = await file.text();
+                      const parsed = JSON.parse(text);
+                      const next = parsed?.appearance ?? parsed;
+                      if (!next || typeof next !== "object") {
+                        setThemeNotice("Неверный формат файла темы");
+                        return;
+                      }
+                      await applyPatch({ appearance: next });
+                      setThemeNotice(`Тема «${file.name}» импортирована`);
+                    } catch {
+                      setThemeNotice("Не удалось прочитать JSON темы");
+                    }
+                  }}
+                />
+              </div>
+              {themeNotice && (
+                <div
+                  className="text-[11px]"
+                  style={{ color: "var(--av-text-muted)" }}
+                >
+                  {themeNotice}
+                </div>
+              )}
             </div>
           </>
         )}
@@ -983,20 +1119,35 @@ export function SettingsView() {
               />
             </div>
 
-            <div className="av-surface p-4">
-              <div className="mb-1.5 text-[12px] font-medium">
-                Discord Application ID
+            <div className="av-surface space-y-2.5 p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[12px] font-medium">
+                  Discord Application ID
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    invoke<string>("discord_get_status")
+                      .then(setDiscordStatus)
+                      .catch(() => {})
+                  }
+                  className="av-btn h-7 px-2.5 text-[11px]"
+                >
+                  Обновить статус
+                </button>
               </div>
               <p
-                className="mb-2 text-[11px]"
+                className="text-[11px] leading-relaxed"
                 style={{ color: "var(--av-text-muted)" }}
               >
-                Можно оставить стандартный или указать свой ID из Discord
-                Developer Portal.
+                Создайте приложение «Avero Music» на
+                discord.com/developers/applications и скопируйте Application ID
+                сюда — тогда в Discord будет отображаться «Слушает Avero Music».
               </p>
               <input
                 type="text"
                 aria-label="Discord Application ID"
+                placeholder="Например: 1234567890123456789"
                 value={integrations.discordClientId ?? ""}
                 onChange={(e) =>
                   applyPatch({
@@ -1005,6 +1156,14 @@ export function SettingsView() {
                 }
                 className="av-input w-full"
               />
+              {discordStatus && (
+                <div
+                  className="text-[11px]"
+                  style={{ color: "var(--av-text-subtle)" }}
+                >
+                  Статус Discord RPC: {discordStatus}
+                </div>
+              )}
             </div>
           </div>
         )}

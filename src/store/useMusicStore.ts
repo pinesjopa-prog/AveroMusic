@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { useSettingsStore } from "./useSettingsStore";
 import type {
   AccountInfo,
   Album,
@@ -306,6 +307,7 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       await invoke("audio_stop");
       await invoke("yandex_logout");
       syncIntegrations(null, false, 0);
+      useSettingsStore.getState().setDynamicAccent(null);
     } finally {
       set({
         account: null,
@@ -631,6 +633,22 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     // Load lyrics in parallel instead of waiting for audio file download
     if (get().lyricsOpen) {
       get().loadLyricsForCurrent().catch(() => {});
+    }
+
+    // Dynamic accent color from album cover
+    if (
+      track.coverUrl &&
+      useSettingsStore.getState().settings.appearance.accentFromCover
+    ) {
+      invoke<string | null>("extract_cover_accent", { url: track.coverUrl })
+        .then((color) => {
+          if (get().selectedTrack?.id === track.id) {
+            useSettingsStore.getState().setDynamicAccent(color);
+          }
+        })
+        .catch(() => {});
+    } else if (!track.coverUrl) {
+      useSettingsStore.getState().setDynamicAccent(null);
     }
 
     try {

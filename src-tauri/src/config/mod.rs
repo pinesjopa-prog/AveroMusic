@@ -18,6 +18,7 @@ pub struct AppearanceSettings {
     pub border_radius: String,
     pub ui_scale: f32,
     pub auto_scale: bool,
+    pub hidden_nav_items: Vec<String>,
 }
 
 impl Default for AppearanceSettings {
@@ -32,6 +33,7 @@ impl Default for AppearanceSettings {
             border_radius: "sharp".to_string(),
             ui_scale: 1.05,
             auto_scale: true,
+            hidden_nav_items: Vec::new(),
         }
     }
 }
@@ -91,7 +93,7 @@ impl Default for IntegrationSettings {
     fn default() -> Self {
         Self {
             discord_rpc_enabled: true,
-            discord_client_id: "1322792488816906240".to_string(),
+            discord_client_id: "1587325669983920230".to_string(),
             minimize_to_tray: true,
             global_hotkeys_enabled: true,
         }
@@ -114,10 +116,16 @@ pub struct ConfigManager {
 
 impl ConfigManager {
     pub fn load_or_default(path: PathBuf) -> Self {
-        let loaded = fs::read_to_string(&path)
+        let mut loaded = fs::read_to_string(&path)
             .ok()
             .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
             .unwrap_or_default();
+
+        if loaded.integrations.discord_client_id.trim().is_empty()
+            || loaded.integrations.discord_client_id == "1322792488816906240"
+        {
+            loaded.integrations.discord_client_id = "1587325669983920230".to_string();
+        }
 
         Self {
             path,
