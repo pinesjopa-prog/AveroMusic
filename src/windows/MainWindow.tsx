@@ -701,7 +701,7 @@ export function MainWindow() {
             className="text-[10px] tabular-nums"
             style={{ color: "var(--av-text-subtle)" }}
           >
-            0.1
+            0.2
           </span>
         </div>
 

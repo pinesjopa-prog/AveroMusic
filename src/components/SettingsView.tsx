@@ -1187,7 +1187,7 @@ export function SettingsView() {
                     className="mt-0.5 text-[11px]"
                     style={{ color: "var(--av-text-muted)" }}
                   >
-                    Текущая версия: v{updateState.info?.currentVersion ?? "0.1.0"}
+                    Текущая версия: v{updateState.info?.currentVersion ?? "0.2.0"}
                   </div>
                 </div>
                 <button

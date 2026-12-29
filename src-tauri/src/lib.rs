@@ -1024,7 +1024,7 @@ pub fn run() {
             let downloads = Arc::new(DownloadManager::load(data_dir.join("downloads")));
             let cache = Arc::new(CacheManager::load(data_dir.join("cache")));
             let http = reqwest::Client::builder()
-                .user_agent("AveroMusic/0.1.0")
+                .user_agent(concat!("AveroMusic/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .unwrap_or_default();
 
