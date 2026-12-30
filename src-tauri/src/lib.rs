@@ -22,8 +22,8 @@ use crate::auth::AuthStore;
 use crate::cache::{CacheManager, CacheStats};
 use crate::config::{AppSettings, ConfigManager};
 use crate::core::models::{
-    AccountInfo, Album, AlbumDetails, Artist, AudioQuality, Lyrics, Playlist, ProviderInfo,
-    SearchResult, StreamSource, Track, WaveSession, WaveSettings,
+    AccountInfo, Album, AlbumDetails, Artist, ArtistDetails, AudioQuality, LabelDetails, Lyrics,
+    Playlist, ProviderInfo, SearchResult, StreamSource, Track, WaveSession, WaveSettings,
 };
 use crate::core::provider::{MusicProvider, ProviderRegistry};
 use crate::downloads::{DownloadManager, DownloadedTrack};
@@ -458,6 +458,90 @@ async fn yandex_playlist_remove_track(
     state
         .yandex
         .playlist_remove_track(&playlist_id, &track_id)
+        .await
+        .map_err(String::from)
+}
+
+#[tauri::command]
+async fn yandex_get_artist_details(
+    state: State<'_, AppState>,
+    artist_id: String,
+) -> Result<ArtistDetails, String> {
+    let hide = state.config.get().content.hide_podcasts_and_audiobooks;
+    let mut details = state
+        .yandex
+        .get_artist_details(&artist_id)
+        .await
+        .map_err(String::from)?;
+    details.tracks = ProviderRegistry::filter_tracks(details.tracks, hide);
+    details.albums = ProviderRegistry::filter_albums(details.albums, hide);
+    Ok(details)
+}
+
+#[tauri::command]
+async fn yandex_get_label_details(
+    state: State<'_, AppState>,
+    label_id: String,
+    label_name: Option<String>,
+) -> Result<LabelDetails, String> {
+    let hide = state.config.get().content.hide_podcasts_and_audiobooks;
+    let mut details = state
+        .yandex
+        .get_label_details(&label_id, label_name.as_deref())
+        .await
+        .map_err(String::from)?;
+    details.albums = ProviderRegistry::filter_albums(details.albums, hide);
+    Ok(details)
+}
+
+#[tauri::command]
+async fn yandex_playlist_rename(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    title: String,
+) -> Result<Playlist, String> {
+    state
+        .yandex
+        .playlist_rename(&playlist_id, &title)
+        .await
+        .map_err(String::from)
+}
+
+#[tauri::command]
+async fn yandex_playlist_delete(
+    state: State<'_, AppState>,
+    playlist_id: String,
+) -> Result<(), String> {
+    state
+        .yandex
+        .playlist_delete(&playlist_id)
+        .await
+        .map_err(String::from)
+}
+
+#[tauri::command]
+async fn yandex_playlist_set_visibility(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    visibility: String,
+) -> Result<Playlist, String> {
+    state
+        .yandex
+        .playlist_set_visibility(&playlist_id, &visibility)
+        .await
+        .map_err(String::from)
+}
+
+#[tauri::command]
+async fn yandex_playlist_move_track(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    from_index: usize,
+    to_index: usize,
+) -> Result<(), String> {
+    state
+        .yandex
+        .playlist_move_track(&playlist_id, from_index, to_index)
         .await
         .map_err(String::from)
 }
@@ -1304,6 +1388,12 @@ pub fn run() {
             yandex_playlist_create,
             yandex_playlist_add_track,
             yandex_playlist_remove_track,
+            yandex_get_artist_details,
+            yandex_get_label_details,
+            yandex_playlist_rename,
+            yandex_playlist_delete,
+            yandex_playlist_set_visibility,
+            yandex_playlist_move_track,
             yandex_get_lyrics,
             yandex_get_stream_info,
             downloads_list,

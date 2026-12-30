@@ -16,6 +16,11 @@ export interface Artist {
   coverUrl: string | null;
 }
 
+export interface Label {
+  id: string;
+  name: string;
+}
+
 export interface Album {
   id: string;
   providerId: string;
@@ -24,6 +29,7 @@ export interface Album {
   coverUrl: string | null;
   artists: Artist[];
   contentKind: ContentKind;
+  labels?: Label[];
 }
 
 export interface Track {
@@ -44,6 +50,27 @@ export interface AlbumDetails {
   tracks: Track[];
 }
 
+export interface ArtistDetails {
+  artist: Artist;
+  tracks: Track[];
+  albums: Album[];
+}
+
+export interface LabelDetails {
+  label: Label;
+  albums: Album[];
+  artists: Artist[];
+}
+
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  downloadUrl?: string | null;
+  notes?: string | null;
+}
+
 export interface Playlist {
   id: string;
   providerId: string;
@@ -51,6 +78,7 @@ export interface Playlist {
   description: string | null;
   coverUrl: string | null;
   trackCount: number;
+  visibility?: string | null;
 }
 
 export interface LyricsLine {

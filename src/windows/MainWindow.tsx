@@ -4,21 +4,26 @@ import {
   AlignLeft,
   ArrowLeft,
   Check,
+  ChevronDown,
+  ChevronUp,
   Disc3,
   Download,
   EyeOff,
+  Globe,
   Heart,
   Home,
   ListMusic,
   ListOrdered,
   ListPlus,
   Loader2,
+  Lock,
   LogIn,
   Maximize2,
   Minimize2,
   Minus,
   Music2,
   Pause,
+  Pencil,
   PictureInPicture2,
   Play,
   Plus,
@@ -33,6 +38,7 @@ import {
   SkipForward,
   SlidersHorizontal,
   Square,
+  Tag,
   Trash2,
   Users,
   Volume2,
@@ -47,7 +53,7 @@ import {
 } from "../components/MediaUi";
 import { useSettingsStore } from "../store/useSettingsStore";
 import { useMusicStore } from "../store/useMusicStore";
-import type { Track } from "../types/music";
+import type { Label, Track } from "../types/music";
 
 type SectionId =
   | "home"
@@ -57,6 +63,7 @@ type SectionId =
   | "playlists"
   | "albums"
   | "artists"
+  | "label"
   | "downloads"
   | "settings";
 
@@ -100,6 +107,10 @@ function TrackTable({
   onDownload,
   onStartWave,
   onRemove,
+  onOpenArtist,
+  onOpenAlbum,
+  onMoveUp,
+  onMoveDown,
   removeLabel = "Удалить",
   downloadedIds,
   downloadingIds,
@@ -114,6 +125,10 @@ function TrackTable({
   onDownload?: (t: Track) => void;
   onStartWave?: (t: Track) => void;
   onRemove?: (t: Track) => void;
+  onOpenArtist?: (artistId: string) => void;
+  onOpenAlbum?: (albumId: string) => void;
+  onMoveUp?: (index: number) => void;
+  onMoveDown?: (index: number) => void;
   removeLabel?: string;
   downloadedIds?: Set<string>;
   downloadingIds?: Set<string>;
@@ -215,7 +230,25 @@ function TrackTable({
                     className="truncate text-[11px] leading-tight"
                     style={{ color: "var(--av-text-muted)" }}
                   >
-                    {artistsLabel(track)}
+                    {track.providerId === "yandex" &&
+                    onOpenArtist &&
+                    track.artists.length > 0
+                      ? track.artists.map((ar, ai) => (
+                          <span key={`${ar.id}-${ai}`}>
+                            {ai > 0 && ", "}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenArtist(ar.id);
+                              }}
+                              className="cursor-pointer hover:underline"
+                            >
+                              {ar.name}
+                            </button>
+                          </span>
+                        ))
+                      : artistsLabel(track)}
                   </div>
                 </div>
               </div>
@@ -223,7 +256,20 @@ function TrackTable({
                 className="truncate pr-3 text-[11.5px]"
                 style={{ color: "var(--av-text-muted)" }}
               >
-                {track.album?.title ?? "—"}
+                {track.album && track.providerId === "yandex" && onOpenAlbum ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenAlbum(track.album!.id);
+                    }}
+                    className="cursor-pointer truncate hover:underline"
+                  >
+                    {track.album.title}
+                  </button>
+                ) : (
+                  track.album?.title ?? "—"
+                )}
               </span>
               <span
                 className="text-right tabular-nums text-[11.5px]"
@@ -308,6 +354,36 @@ function TrackTable({
                     ) : (
                       <Download className="h-3.5 w-3.5" />
                     )}
+                  </button>
+                )}
+                {onMoveUp && (
+                  <button
+                    type="button"
+                    aria-label="Поднять выше"
+                    disabled={idx === 0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onMoveUp(idx);
+                    }}
+                    className="av-icon-btn h-6 w-6 disabled:opacity-30"
+                    title="Поднять выше"
+                  >
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                {onMoveDown && (
+                  <button
+                    type="button"
+                    aria-label="Опустить ниже"
+                    disabled={idx >= tracks.length - 1}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onMoveDown(idx);
+                    }}
+                    className="av-icon-btn h-6 w-6 disabled:opacity-30"
+                    title="Опустить ниже"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" />
                   </button>
                 )}
                 {onRemove && (
@@ -433,33 +509,49 @@ export function MainWindow() {
   };
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
   const activeFullLyricRef = useRef<HTMLButtonElement | null>(null);
-  const [updateBanner, setUpdateBanner] = useState<{
-    latestVersion: string;
-    releaseUrl: string;
-    downloadUrl?: string | null;
-  } | null>(null);
+  const lastUpdateCheckRef = useRef<number>(0);
+
+  const [creatingPlaylist, setCreatingPlaylist] = useState(false);
+  const [createPlaylistValue, setCreatePlaylistValue] = useState("");
+  const [renamingPlaylist, setRenamingPlaylist] = useState(false);
+  const [renamePlaylistValue, setRenamePlaylistValue] = useState("");
+  const [confirmDeletePlaylistId, setConfirmDeletePlaylistId] = useState<
+    string | null
+  >(null);
+
+  const goToArtist = (artistId: string) => {
+    setSection("artists");
+    music.openArtist(artistId);
+  };
+
+  const goToAlbum = (albumId: string) => {
+    setSection("albums");
+    music.openAlbum(albumId);
+  };
+
+  const goToLabel = (label: Label) => {
+    setSection("label");
+    music.openLabel(label);
+  };
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      invoke<{
-        currentVersion: string;
-        latestVersion: string;
-        hasUpdate: boolean;
-        releaseUrl: string;
-        downloadUrl?: string | null;
-      }>("check_for_updates")
-        .then((info) => {
-          if (info.hasUpdate) {
-            setUpdateBanner({
-              latestVersion: info.latestVersion,
-              releaseUrl: info.releaseUrl,
-              downloadUrl: info.downloadUrl,
-            });
-          }
-        })
-        .catch(() => {});
-    }, 2000);
-    return () => window.clearTimeout(timer);
+    const runCheck = () => {
+      lastUpdateCheckRef.current = Date.now();
+      music.checkForUpdates();
+    };
+    const timer = window.setTimeout(runCheck, 2000);
+    const interval = window.setInterval(runCheck, 15 * 60 * 1000);
+    const onFocus = () => {
+      if (Date.now() - lastUpdateCheckRef.current > 2 * 60 * 1000) {
+        runCheck();
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
   }, []);
 
   const downloadedIds = new Set(music.downloads.map((d) => d.track.id));
@@ -712,7 +804,7 @@ export function MainWindow() {
             className="text-[10px] tabular-nums"
             style={{ color: "var(--av-text-subtle)" }}
           >
-            0.3
+            0.4
           </span>
         </div>
 
@@ -856,7 +948,7 @@ export function MainWindow() {
             className="border-t p-2"
             style={{ borderColor: "var(--av-border)" }}
           >
-            {updateBanner && (
+            {music.updateInfo?.hasUpdate && !music.updateDismissed && (
               <div
                 className="mb-1.5 border p-2 text-[11px]"
                 style={{
@@ -872,13 +964,13 @@ export function MainWindow() {
                       style={{ color: "var(--av-accent)" }}
                     />
                     <span className="truncate font-medium">
-                      Доступно v{updateBanner.latestVersion}
+                      Доступно v{music.updateInfo.latestVersion}
                     </span>
                   </div>
                   <button
                     type="button"
                     aria-label="Скрыть уведомление об обновлении"
-                    onClick={() => setUpdateBanner(null)}
+                    onClick={() => music.dismissUpdate()}
                     className="av-icon-btn h-5 w-5 shrink-0"
                   >
                     <X className="h-3 w-3" />
@@ -890,7 +982,8 @@ export function MainWindow() {
                     onClick={() =>
                       invoke("open_release_url", {
                         url:
-                          updateBanner.downloadUrl || updateBanner.releaseUrl,
+                          music.updateInfo?.downloadUrl ||
+                          music.updateInfo?.releaseUrl,
                       }).catch(() => {})
                     }
                     className="av-btn-primary h-6 flex-1 px-2 text-[10.5px]"
@@ -901,7 +994,7 @@ export function MainWindow() {
                     type="button"
                     onClick={() =>
                       invoke("open_release_url", {
-                        url: updateBanner.releaseUrl,
+                        url: music.updateInfo?.releaseUrl,
                       }).catch(() => {})
                     }
                     className="av-btn h-6 px-2 text-[10.5px]"
@@ -1336,6 +1429,8 @@ export function MainWindow() {
                         onToggleLike={music.toggleLike}
                         onAddToPlaylist={setPlaylistModalTrack}
                         onDownload={music.downloadTrack}
+                        onOpenArtist={goToArtist}
+                        onOpenAlbum={goToAlbum}
                         downloadedIds={downloadedIds}
                         downloadingIds={downloadingIds}
                       />
@@ -1382,6 +1477,7 @@ export function MainWindow() {
                               coverUrl={ar.coverUrl}
                               title={ar.name}
                               subtitle="Исполнитель"
+                              onClick={() => goToArtist(ar.id)}
                             />
                           ))}
                         </div>
@@ -1453,20 +1549,163 @@ export function MainWindow() {
               {music.activePlaylist ? (
                 <>
                   <header
-                    className="flex items-center gap-3 border-b pb-3"
+                    className="flex flex-wrap items-center justify-between gap-2 border-b pb-3"
                     style={{ borderColor: "var(--av-border)" }}
                   >
-                    <button
-                      type="button"
-                      aria-label="Назад к плейлистам"
-                      onClick={music.closePlaylist}
-                      className="av-btn h-8 w-8 p-0"
-                    >
-                      <ArrowLeft className="h-3.5 w-3.5" />
-                    </button>
-                    <h1 className="text-[18px] font-semibold tracking-tight">
-                      {music.activePlaylist.title}
-                    </h1>
+                    <div className="flex min-w-0 items-center gap-3">
+                      <button
+                        type="button"
+                        aria-label="Назад к плейлистам"
+                        onClick={() => {
+                          setRenamingPlaylist(false);
+                          setConfirmDeletePlaylistId(null);
+                          music.closePlaylist();
+                        }}
+                        className="av-btn h-8 w-8 shrink-0 p-0"
+                      >
+                        <ArrowLeft className="h-3.5 w-3.5" />
+                      </button>
+                      {renamingPlaylist ? (
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            if (
+                              music.activePlaylist &&
+                              renamePlaylistValue.trim()
+                            ) {
+                              await music.renamePlaylist(
+                                music.activePlaylist.id,
+                                renamePlaylistValue
+                              );
+                            }
+                            setRenamingPlaylist(false);
+                          }}
+                          className="flex items-center gap-1.5"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={renamePlaylistValue}
+                            onChange={(e) =>
+                              setRenamePlaylistValue(e.target.value)
+                            }
+                            className="av-input h-8 w-56"
+                          />
+                          <button type="submit" className="av-btn-primary h-8">
+                            Сохранить
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRenamingPlaylist(false)}
+                            className="av-btn h-8"
+                          >
+                            Отмена
+                          </button>
+                        </form>
+                      ) : (
+                        <h1 className="truncate text-[18px] font-semibold tracking-tight">
+                          {music.activePlaylist.title}
+                        </h1>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {music.activePlaylistTracks.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            music.playTrack(
+                              music.activePlaylistTracks[0],
+                              music.activePlaylistTracks,
+                              "list"
+                            )
+                          }
+                          className="av-btn-primary h-8"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          <span>Играть</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!music.activePlaylist) return;
+                          setRenamePlaylistValue(music.activePlaylist.title);
+                          setRenamingPlaylist(true);
+                        }}
+                        className="av-btn h-8"
+                        title="Переименовать"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!music.activePlaylist) return;
+                          const nextVis =
+                            music.activePlaylist.visibility === "private"
+                              ? "public"
+                              : "private";
+                          music.setPlaylistVisibility(
+                            music.activePlaylist.id,
+                            nextVis
+                          );
+                        }}
+                        className="av-btn h-8"
+                        title={
+                          music.activePlaylist.visibility === "private"
+                            ? "Приватный (нажмите, чтобы открыть)"
+                            : "Публичный (нажмите, чтобы скрыть)"
+                        }
+                      >
+                        {music.activePlaylist.visibility === "private" ? (
+                          <Lock className="h-3.5 w-3.5" />
+                        ) : (
+                          <Globe className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                      {confirmDeletePlaylistId === music.activePlaylist.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (music.activePlaylist) {
+                                await music.deletePlaylist(
+                                  music.activePlaylist.id
+                                );
+                              }
+                              setConfirmDeletePlaylistId(null);
+                            }}
+                            className="av-btn h-8 px-2.5 text-[11.5px]"
+                            style={{
+                              borderColor: "var(--av-danger)",
+                              color: "var(--av-danger)",
+                            }}
+                          >
+                            Удалить?
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeletePlaylistId(null)}
+                            className="av-btn h-8 px-2 text-[11.5px]"
+                          >
+                            Нет
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmDeletePlaylistId(
+                              music.activePlaylist!.id
+                            )
+                          }
+                          className="av-btn h-8"
+                          title="Удалить плейлист"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </header>
                   {music.loading && music.activePlaylistTracks.length === 0 ? (
                     <TrackTableSkeleton rows={8} />
@@ -1480,6 +1719,24 @@ export function MainWindow() {
                       onToggleLike={music.toggleLike}
                       onAddToPlaylist={setPlaylistModalTrack}
                       onDownload={music.downloadTrack}
+                      onOpenArtist={goToArtist}
+                      onOpenAlbum={goToAlbum}
+                      onMoveUp={(idx) =>
+                        music.activePlaylist &&
+                        music.movePlaylistTrack(
+                          music.activePlaylist.id,
+                          idx,
+                          idx - 1
+                        )
+                      }
+                      onMoveDown={(idx) =>
+                        music.activePlaylist &&
+                        music.movePlaylistTrack(
+                          music.activePlaylist.id,
+                          idx,
+                          idx + 1
+                        )
+                      }
                       onRemove={(t) =>
                         music.activePlaylist &&
                         music.removeTrackFromPlaylist(
@@ -1496,18 +1753,61 @@ export function MainWindow() {
               ) : (
                 <>
                   <header
-                    className="border-b pb-3"
+                    className="flex flex-wrap items-center justify-between gap-2 border-b pb-3"
                     style={{ borderColor: "var(--av-border)" }}
                   >
                     <h1 className="text-[18px] font-semibold tracking-tight">
                       Плейлисты
                     </h1>
+                    {creatingPlaylist ? (
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (createPlaylistValue.trim()) {
+                            await music.createPlaylist(createPlaylistValue);
+                          }
+                          setCreatePlaylistValue("");
+                          setCreatingPlaylist(false);
+                        }}
+                        className="flex items-center gap-1.5"
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          placeholder="Название плейлиста"
+                          value={createPlaylistValue}
+                          onChange={(e) =>
+                            setCreatePlaylistValue(e.target.value)
+                          }
+                          className="av-input h-8 w-52"
+                        />
+                        <button type="submit" className="av-btn-primary h-8">
+                          Создать
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCreatingPlaylist(false)}
+                          className="av-btn h-8"
+                        >
+                          Отмена
+                        </button>
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setCreatingPlaylist(true)}
+                        className="av-btn-primary h-8"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Создать плейлист</span>
+                      </button>
+                    )}
                   </header>
                   {music.playlists.length === 0 ? (
                     <EmptyState
                       icon={<ListMusic className="h-4 w-4" />}
                       title="Плейлисты не найдены"
-                      description="Создайте плейлист в Яндекс Музыке — он отобразится здесь."
+                      description="Нажмите «Создать плейлист», чтобы добавить первый плейлист."
                     />
                   ) : (
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
@@ -1530,20 +1830,85 @@ export function MainWindow() {
               {music.activeAlbum ? (
                 <>
                   <header
-                    className="flex items-center gap-3 border-b pb-3"
+                    className="flex flex-wrap items-center gap-4 border-b pb-4"
                     style={{ borderColor: "var(--av-border)" }}
                   >
                     <button
                       type="button"
                       aria-label="Назад к альбомам"
                       onClick={music.closeAlbum}
-                      className="av-btn h-8 w-8 p-0"
+                      className="av-btn h-8 w-8 shrink-0 p-0"
                     >
                       <ArrowLeft className="h-3.5 w-3.5" />
                     </button>
-                    <h1 className="text-[18px] font-semibold tracking-tight">
-                      {music.activeAlbum.album.title}
-                    </h1>
+                    <CoverThumb
+                      src={music.activeAlbum.album.coverUrl}
+                      alt={music.activeAlbum.album.title}
+                      sizeClass="h-14 w-14"
+                      iconSizeClass="h-6 w-6"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <h1 className="truncate text-[18px] font-semibold tracking-tight">
+                        {music.activeAlbum.album.title}
+                      </h1>
+                      <div
+                        className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]"
+                        style={{ color: "var(--av-text-muted)" }}
+                      >
+                        {music.activeAlbum.album.artists.map((ar, idx) => (
+                          <span key={ar.id}>
+                            {idx > 0 && ", "}
+                            <button
+                              type="button"
+                              onClick={() => goToArtist(ar.id)}
+                              className="cursor-pointer hover:underline"
+                            >
+                              {ar.name}
+                            </button>
+                          </span>
+                        ))}
+                        {music.activeAlbum.album.year && (
+                          <span>· {music.activeAlbum.album.year}</span>
+                        )}
+                      </div>
+                      {music.activeAlbum.album.labels &&
+                        music.activeAlbum.album.labels.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap gap-1.5">
+                            {music.activeAlbum.album.labels.map((lbl) => (
+                              <button
+                                key={lbl.id}
+                                type="button"
+                                onClick={() => goToLabel(lbl)}
+                                className="inline-flex cursor-pointer items-center gap-1 border px-2 py-0.5 text-[10.5px] transition-colors hover:bg-[var(--av-hover)]"
+                                style={{
+                                  borderColor: "var(--av-border-strong)",
+                                  borderRadius: "var(--av-radius)",
+                                  color: "var(--av-text-muted)",
+                                }}
+                              >
+                                <Tag className="h-2.5 w-2.5" />
+                                <span>{lbl.name}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                    </div>
+                    {music.activeAlbum.tracks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          music.playTrack(
+                            music.activeAlbum!.tracks[0],
+                            music.activeAlbum!.tracks,
+                            "list"
+                          )
+                        }
+                        className="av-btn-primary h-8"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        <span>Играть</span>
+                      </button>
+                    )}
                   </header>
                   <TrackTable
                     tracks={music.activeAlbum.tracks}
@@ -1555,6 +1920,8 @@ export function MainWindow() {
                     onAddToPlaylist={setPlaylistModalTrack}
                     onStartWave={startWaveFromTrack}
                     onDownload={music.downloadTrack}
+                    onOpenArtist={goToArtist}
+                    onOpenAlbum={goToAlbum}
                     downloadedIds={downloadedIds}
                     downloadingIds={downloadingIds}
                   />
@@ -1598,31 +1965,204 @@ export function MainWindow() {
             </div>
           ) : section === "artists" ? (
             <div className="space-y-4">
+              {music.activeArtist ? (
+                <>
+                  <header
+                    className="flex flex-wrap items-center gap-4 border-b pb-4"
+                    style={{ borderColor: "var(--av-border)" }}
+                  >
+                    <button
+                      type="button"
+                      aria-label="Назад к исполнителям"
+                      onClick={music.closeArtist}
+                      className="av-btn h-8 w-8 shrink-0 p-0"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <CoverThumb
+                      src={music.activeArtist.artist.coverUrl}
+                      alt={music.activeArtist.artist.name}
+                      sizeClass="h-14 w-14"
+                      iconSizeClass="h-6 w-6"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <h1 className="truncate text-[18px] font-semibold tracking-tight">
+                        {music.activeArtist.artist.name}
+                      </h1>
+                      <div
+                        className="mt-0.5 text-[11.5px]"
+                        style={{ color: "var(--av-text-muted)" }}
+                      >
+                        Исполнитель
+                      </div>
+                    </div>
+                    {music.activeArtist.tracks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          music.playTrack(
+                            music.activeArtist!.tracks[0],
+                            music.activeArtist!.tracks,
+                            "list"
+                          )
+                        }
+                        className="av-btn-primary h-8"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        <span>Играть</span>
+                      </button>
+                    )}
+                  </header>
+                  {music.activeArtist.tracks.length > 0 && (
+                    <section>
+                      <h2 className="mb-2.5 text-[13px] font-semibold">
+                        Популярные треки
+                      </h2>
+                      <TrackTable
+                        tracks={music.activeArtist.tracks}
+                        selectedId={music.selectedTrack?.id}
+                        onSelect={(t) =>
+                          music.playTrack(
+                            t,
+                            music.activeArtist!.tracks,
+                            "list"
+                          )
+                        }
+                        onToggleLike={music.toggleLike}
+                        onAddToPlaylist={setPlaylistModalTrack}
+                        onStartWave={startWaveFromTrack}
+                        onDownload={music.downloadTrack}
+                        onOpenArtist={goToArtist}
+                        onOpenAlbum={goToAlbum}
+                        downloadedIds={downloadedIds}
+                        downloadingIds={downloadingIds}
+                      />
+                    </section>
+                  )}
+                  {music.activeArtist.albums.length > 0 && (
+                    <section>
+                      <h2 className="mb-2.5 text-[13px] font-semibold">
+                        Альбомы
+                      </h2>
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                        {music.activeArtist.albums.map((al) => (
+                          <MediaCard
+                            key={al.id}
+                            coverUrl={al.coverUrl}
+                            title={al.title}
+                            subtitle={al.year ? String(al.year) : "Альбом"}
+                            onClick={() => goToAlbum(al.id)}
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                </>
+              ) : (
+                <>
+                  <header
+                    className="border-b pb-3"
+                    style={{ borderColor: "var(--av-border)" }}
+                  >
+                    <h1 className="text-[18px] font-semibold tracking-tight">
+                      Исполнители
+                    </h1>
+                  </header>
+                  {music.likedArtists.length === 0 ? (
+                    <EmptyState
+                      icon={<Users className="h-4 w-4" />}
+                      title="Нет любимых исполнителей"
+                      description="Отмечайте исполнителей в Яндекс Музыке, чтобы видеть их здесь."
+                    />
+                  ) : (
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                      {music.likedArtists.map((ar) => (
+                        <MediaCard
+                          key={ar.id}
+                          coverUrl={ar.coverUrl}
+                          title={ar.name}
+                          subtitle="Исполнитель"
+                          onClick={() => goToArtist(ar.id)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          ) : section === "label" ? (
+            <div className="space-y-4">
               <header
-                className="border-b pb-3"
+                className="flex items-center gap-3 border-b pb-3"
                 style={{ borderColor: "var(--av-border)" }}
               >
-                <h1 className="text-[18px] font-semibold tracking-tight">
-                  Исполнители
-                </h1>
-              </header>
-              {music.likedArtists.length === 0 ? (
-                <EmptyState
-                  icon={<Users className="h-4 w-4" />}
-                  title="Нет любимых исполнителей"
-                  description="Отмечайте исполнителей в Яндекс Музыке, чтобы видеть их здесь."
-                />
-              ) : (
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-                  {music.likedArtists.map((ar) => (
-                    <MediaCard
-                      key={ar.id}
-                      coverUrl={ar.coverUrl}
-                      title={ar.name}
-                      subtitle="Исполнитель"
-                    />
-                  ))}
+                <button
+                  type="button"
+                  aria-label="Назад"
+                  onClick={() => setSection("albums")}
+                  className="av-btn h-8 w-8 shrink-0 p-0"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                </button>
+                <div>
+                  <h1 className="text-[18px] font-semibold tracking-tight">
+                    {music.activeLabel?.label.name ?? "Лейбл"}
+                  </h1>
+                  <div
+                    className="text-[11px]"
+                    style={{ color: "var(--av-text-muted)" }}
+                  >
+                    Лейбл
+                  </div>
                 </div>
+              </header>
+              {music.loading && !music.activeLabel ? (
+                <TrackTableSkeleton rows={6} />
+              ) : (
+                <>
+                  {music.activeLabel && music.activeLabel.albums.length > 0 && (
+                    <section>
+                      <h2 className="mb-2.5 text-[13px] font-semibold">
+                        Релизы
+                      </h2>
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                        {music.activeLabel.albums.map((al) => (
+                          <MediaCard
+                            key={al.id}
+                            coverUrl={al.coverUrl}
+                            title={al.title}
+                            subtitle={[
+                              al.artists.map((a) => a.name).join(", "),
+                              al.year,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                            onClick={() => goToAlbum(al.id)}
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                  {music.activeLabel &&
+                    music.activeLabel.artists.length > 0 && (
+                      <section>
+                        <h2 className="mb-2.5 text-[13px] font-semibold">
+                          Исполнители лейбла
+                        </h2>
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                          {music.activeLabel.artists.map((ar) => (
+                            <MediaCard
+                              key={ar.id}
+                              coverUrl={ar.coverUrl}
+                              title={ar.name}
+                              subtitle="Исполнитель"
+                              onClick={() => goToArtist(ar.id)}
+                            />
+                          ))}
+                        </div>
+                      </section>
+                    )}
+                </>
               )}
             </div>
           ) : (
@@ -1886,12 +2426,31 @@ export function MainWindow() {
         }}
       >
         <div className="flex w-[270px] min-w-0 items-center gap-2.5">
-          <CoverThumb
-            src={music.selectedTrack?.coverUrl}
-            alt={music.selectedTrack?.title ?? ""}
-            sizeClass="h-10 w-10"
-            iconSizeClass="h-4 w-4"
-          />
+          <button
+            type="button"
+            disabled={
+              !music.selectedTrack?.album ||
+              music.selectedTrack.providerId !== "yandex"
+            }
+            onClick={() => {
+              if (music.selectedTrack?.album) {
+                goToAlbum(music.selectedTrack.album.id);
+              }
+            }}
+            className="shrink-0 cursor-pointer disabled:cursor-default"
+            title={
+              music.selectedTrack?.album
+                ? `Открыть альбом «${music.selectedTrack.album.title}»`
+                : undefined
+            }
+          >
+            <CoverThumb
+              src={music.selectedTrack?.coverUrl}
+              alt={music.selectedTrack?.title ?? ""}
+              sizeClass="h-10 w-10"
+              iconSizeClass="h-4 w-4"
+            />
+          </button>
           <div className="min-w-0 flex-1">
             <div className="truncate text-[12px] font-medium">
               {music.selectedTrack?.title ?? "Ничего не выбрано"}
@@ -1906,11 +2465,28 @@ export function MainWindow() {
               title={music.playbackError ?? undefined}
             >
               <span className="truncate">
-                {music.playbackError
-                  ? music.playbackError
-                  : music.selectedTrack
-                  ? artistsLabel(music.selectedTrack)
-                  : "Avero Music"}
+                {music.playbackError ? (
+                  music.playbackError
+                ) : music.selectedTrack &&
+                  music.selectedTrack.providerId === "yandex" &&
+                  music.selectedTrack.artists.length > 0 ? (
+                  music.selectedTrack.artists.map((ar, idx) => (
+                    <span key={`${ar.id}-${idx}`}>
+                      {idx > 0 && ", "}
+                      <button
+                        type="button"
+                        onClick={() => goToArtist(ar.id)}
+                        className="cursor-pointer hover:underline"
+                      >
+                        {ar.name}
+                      </button>
+                    </span>
+                  ))
+                ) : music.selectedTrack ? (
+                  artistsLabel(music.selectedTrack)
+                ) : (
+                  "Avero Music"
+                )}
               </span>
               {music.selectedStream && !music.playbackError && (
                 <span

@@ -7,12 +7,16 @@ import type {
   Album,
   AlbumDetails,
   Artist,
+  ArtistDetails,
   DownloadedTrack,
+  Label,
+  LabelDetails,
   Lyrics,
   Playlist,
   SearchResult,
   StreamSource,
   Track,
+  UpdateInfo,
   WaveSession,
   WaveSettings,
 } from "../types/music";
@@ -74,6 +78,10 @@ interface MusicState {
   likedAlbums: Album[];
   activeAlbum: AlbumDetails | null;
   likedArtists: Artist[];
+  activeArtist: ArtistDetails | null;
+  activeLabel: LabelDetails | null;
+  updateInfo: UpdateInfo | null;
+  updateDismissed: boolean;
   waveSession: WaveSession | null;
   waveSettings: WaveSettings;
   waveStation: string;
@@ -120,6 +128,10 @@ interface MusicState {
   openPlaylist: (playlist: Playlist) => Promise<void>;
   closePlaylist: () => void;
   createPlaylist: (title: string) => Promise<Playlist | null>;
+  renamePlaylist: (playlistId: string, title: string) => Promise<void>;
+  deletePlaylist: (playlistId: string) => Promise<void>;
+  setPlaylistVisibility: (playlistId: string, visibility: "public" | "private") => Promise<void>;
+  movePlaylistTrack: (playlistId: string, fromIndex: number, toIndex: number) => Promise<void>;
   addTrackToPlaylist: (playlistId: string, track: Track) => Promise<void>;
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => Promise<void>;
 
@@ -127,6 +139,12 @@ interface MusicState {
   openAlbum: (albumId: string) => Promise<void>;
   closeAlbum: () => void;
   loadLikedArtists: () => Promise<void>;
+  openArtist: (artistId: string) => Promise<void>;
+  closeArtist: () => void;
+  openLabel: (label: Label) => Promise<void>;
+  closeLabel: () => void;
+  checkForUpdates: (force?: boolean) => Promise<UpdateInfo | null>;
+  dismissUpdate: () => void;
   loadWave: (settings?: WaveSettings, applySettings?: boolean) => Promise<void>;
   loadMoreWave: () => Promise<void>;
   startWaveByTrack: (track: Track) => Promise<void>;
@@ -166,6 +184,10 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   likedAlbums: [],
   activeAlbum: null,
   likedArtists: [],
+  activeArtist: null,
+  activeLabel: null,
+  updateInfo: null,
+  updateDismissed: false,
   waveSession: null,
   waveSettings: { mood: "all", character: "default", language: "any" },
   waveStation: "user:onyourwave",
@@ -439,6 +461,102 @@ export const useMusicStore = create<MusicState>((set, get) => ({
     }
   },
 
+  renamePlaylist: async (playlistId, title) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    try {
+      const updated = await invoke<Playlist>("yandex_playlist_rename", {
+        playlistId,
+        title: trimmed,
+      });
+      set((s) => ({
+        playlists: s.playlists.map((p) =>
+          p.id === playlistId ? { ...p, title: updated.title } : p
+        ),
+        activePlaylist:
+          s.activePlaylist?.id === playlistId
+            ? { ...s.activePlaylist, title: updated.title }
+            : s.activePlaylist,
+      }));
+      get().showNotice("Плейлист переименован");
+    } catch (e) {
+      get().showNotice(`Ошибка: ${String(e)}`);
+    }
+  },
+
+  deletePlaylist: async (playlistId) => {
+    try {
+      await invoke("yandex_playlist_delete", { playlistId });
+      set((s) => ({
+        playlists: s.playlists.filter((p) => p.id !== playlistId),
+        activePlaylist:
+          s.activePlaylist?.id === playlistId ? null : s.activePlaylist,
+        activePlaylistTracks:
+          s.activePlaylist?.id === playlistId ? [] : s.activePlaylistTracks,
+      }));
+      get().showNotice("Плейлист удалён");
+    } catch (e) {
+      get().showNotice(`Ошибка: ${String(e)}`);
+    }
+  },
+
+  setPlaylistVisibility: async (playlistId, visibility) => {
+    try {
+      const updated = await invoke<Playlist>("yandex_playlist_set_visibility", {
+        playlistId,
+        visibility,
+      });
+      set((s) => ({
+        playlists: s.playlists.map((p) =>
+          p.id === playlistId
+            ? { ...p, visibility: updated.visibility ?? visibility }
+            : p
+        ),
+        activePlaylist:
+          s.activePlaylist?.id === playlistId
+            ? {
+                ...s.activePlaylist,
+                visibility: updated.visibility ?? visibility,
+              }
+            : s.activePlaylist,
+      }));
+      get().showNotice(
+        visibility === "public"
+          ? "Плейлист стал публичным"
+          : "Плейлист стал приватным"
+      );
+    } catch (e) {
+      get().showNotice(`Ошибка: ${String(e)}`);
+    }
+  },
+
+  movePlaylistTrack: async (playlistId, fromIndex, toIndex) => {
+    const prev = get().activePlaylistTracks;
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= prev.length ||
+      toIndex >= prev.length
+    ) {
+      return;
+    }
+    const next = [...prev];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+    set({ activePlaylistTracks: next });
+    try {
+      await invoke("yandex_playlist_move_track", {
+        playlistId,
+        fromIndex,
+        toIndex,
+      });
+    } catch (e) {
+      set({ activePlaylistTracks: prev });
+      get().showNotice(`Ошибка перемещения: ${String(e)}`);
+    }
+  },
+
   addTrackToPlaylist: async (playlistId, track) => {
     try {
       await invoke("yandex_playlist_add_track", {
@@ -518,6 +636,54 @@ export const useMusicStore = create<MusicState>((set, get) => ({
       set({ loading: false });
     }
   },
+
+  openArtist: async (artistId) => {
+    set({ loading: true });
+    try {
+      const details = await invoke<ArtistDetails>(
+        "yandex_get_artist_details",
+        { artistId }
+      );
+      details.tracks = syncLikedFlags(details.tracks, get().likedTracks);
+      set({ activeArtist: details, loading: false });
+    } catch (e) {
+      set({ loading: false });
+      get().showNotice(`Не удалось открыть артиста: ${String(e)}`);
+    }
+  },
+
+  closeArtist: () => set({ activeArtist: null }),
+
+  openLabel: async (label) => {
+    set({ loading: true });
+    try {
+      const details = await invoke<LabelDetails>("yandex_get_label_details", {
+        labelId: label.id,
+        labelName: label.name,
+      });
+      set({ activeLabel: details, loading: false });
+    } catch (e) {
+      set({ loading: false });
+      get().showNotice(`Не удалось открыть лейбл: ${String(e)}`);
+    }
+  },
+
+  closeLabel: () => set({ activeLabel: null }),
+
+  checkForUpdates: async (force = false) => {
+    try {
+      const info = await invoke<UpdateInfo>("check_for_updates");
+      set((s) => ({
+        updateInfo: info,
+        updateDismissed: force ? false : s.updateDismissed,
+      }));
+      return info;
+    } catch {
+      return null;
+    }
+  },
+
+  dismissUpdate: () => set({ updateDismissed: true }),
 
   loadWave: async (nextSettings, applySettings = false) => {
     if (!get().account) return;

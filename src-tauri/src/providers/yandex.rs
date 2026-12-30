@@ -11,9 +11,9 @@ use sha2::Sha256;
 use tokio::sync::RwLock;
 
 use crate::core::models::{
-    AccountInfo, Album, AlbumDetails, Artist, AudioQuality, ContentKind, Lyrics, LyricsLine,
-    Playlist, ProviderCapabilities, ProviderError, SearchResult, StreamSource, Track, WaveSession,
-    WaveSettings,
+    AccountInfo, Album, AlbumDetails, Artist, ArtistDetails, AudioQuality, ContentKind, Label,
+    LabelDetails, Lyrics, LyricsLine, Playlist, ProviderCapabilities, ProviderError, SearchResult,
+    StreamSource, Track, WaveSession, WaveSettings,
 };
 use crate::core::provider::MusicProvider;
 
@@ -482,6 +482,284 @@ impl YandexProvider {
         if !resp.status().is_success() {
             return Err(ProviderError::Api(format!(
                 "Не удалось удалить трек из плейлиста: HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(())
+    }
+
+    pub async fn get_artist_details(&self, artist_id: &str) -> Result<ArtistDetails, ProviderError> {
+        let sess = self.session().await?;
+        let json = self
+            .get_json(&format!("/artists/{artist_id}/brief-info"), &sess.token)
+            .await?;
+        let result = json
+            .get("result")
+            .ok_or_else(|| ProviderError::Api("Исполнитель не найден".to_string()))?;
+
+        let artist = result
+            .get("artist")
+            .and_then(parse_artist)
+            .unwrap_or_else(|| Artist {
+                id: artist_id.to_string(),
+                provider_id: "yandex".to_string(),
+                name: "Исполнитель".to_string(),
+                cover_url: None,
+            });
+
+        let tracks = result
+            .get("popularTracks")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|t| parse_track(t, false)).collect())
+            .unwrap_or_default();
+
+        let mut albums = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for key in ["albums", "alsoAlbums"] {
+            if let Some(arr) = result.get(key).and_then(|v| v.as_array()) {
+                for raw in arr {
+                    if let Some(al) = parse_album(raw) {
+                        if seen.insert(al.id.clone()) {
+                            albums.push(al);
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(ArtistDetails {
+            artist,
+            tracks,
+            albums,
+        })
+    }
+
+    pub async fn get_label_details(
+        &self,
+        label_id: &str,
+        label_name: Option<&str>,
+    ) -> Result<LabelDetails, ProviderError> {
+        let sess = self.session().await?;
+        let mut albums = Vec::new();
+        let mut artists = Vec::new();
+
+        if let Ok(json) = self
+            .get_json(
+                &format!("/labels/{label_id}/albums?page=0&page-size=40"),
+                &sess.token,
+            )
+            .await
+        {
+            if let Some(arr) = json
+                .get("result")
+                .and_then(|r| r.get("albums"))
+                .and_then(|v| v.as_array())
+            {
+                albums = arr.iter().filter_map(parse_album).collect();
+            }
+        }
+
+        if let Ok(json) = self
+            .get_json(
+                &format!("/labels/{label_id}/artists?page=0&page-size=40"),
+                &sess.token,
+            )
+            .await
+        {
+            if let Some(arr) = json
+                .get("result")
+                .and_then(|r| r.get("artists"))
+                .and_then(|v| v.as_array())
+            {
+                artists = arr.iter().filter_map(parse_artist).collect();
+            }
+        }
+
+        Ok(LabelDetails {
+            label: Label {
+                id: label_id.to_string(),
+                name: label_name.unwrap_or("Лейбл").to_string(),
+            },
+            albums,
+            artists,
+        })
+    }
+
+    pub async fn playlist_rename(
+        &self,
+        playlist_kind: &str,
+        title: &str,
+    ) -> Result<Playlist, ProviderError> {
+        let sess = self.session().await?;
+        let resp = self
+            .client
+            .post(format!(
+                "{API_BASE}/users/{}/playlists/{playlist_kind}/name",
+                sess.account.uid
+            ))
+            .header("Authorization", format!("OAuth {}", sess.token))
+            .header("X-Yandex-Music-Client", CLIENT_HEADER)
+            .form(&[("value", title)])
+            .send()
+            .await
+            .map_err(|e| ProviderError::Network(e.to_string()))?;
+
+        if !resp.status().is_success() {
+            return Err(ProviderError::Api(format!(
+                "Не удалось переименовать плейлист: HTTP {}",
+                resp.status()
+            )));
+        }
+
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| ProviderError::Api(e.to_string()))?;
+        body.get("result")
+            .and_then(parse_playlist)
+            .ok_or_else(|| ProviderError::Api("Неверный ответ при переименовании".to_string()))
+    }
+
+    pub async fn playlist_delete(&self, playlist_kind: &str) -> Result<(), ProviderError> {
+        let sess = self.session().await?;
+        let resp = self
+            .client
+            .post(format!(
+                "{API_BASE}/users/{}/playlists/{playlist_kind}/delete",
+                sess.account.uid
+            ))
+            .header("Authorization", format!("OAuth {}", sess.token))
+            .header("X-Yandex-Music-Client", CLIENT_HEADER)
+            .send()
+            .await
+            .map_err(|e| ProviderError::Network(e.to_string()))?;
+
+        if !resp.status().is_success() {
+            return Err(ProviderError::Api(format!(
+                "Не удалось удалить плейлист: HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(())
+    }
+
+    pub async fn playlist_set_visibility(
+        &self,
+        playlist_kind: &str,
+        visibility: &str,
+    ) -> Result<Playlist, ProviderError> {
+        let sess = self.session().await?;
+        let resp = self
+            .client
+            .post(format!(
+                "{API_BASE}/users/{}/playlists/{playlist_kind}/visibility",
+                sess.account.uid
+            ))
+            .header("Authorization", format!("OAuth {}", sess.token))
+            .header("X-Yandex-Music-Client", CLIENT_HEADER)
+            .form(&[("value", visibility)])
+            .send()
+            .await
+            .map_err(|e| ProviderError::Network(e.to_string()))?;
+
+        if !resp.status().is_success() {
+            return Err(ProviderError::Api(format!(
+                "Не удалось изменить видимость плейлиста: HTTP {}",
+                resp.status()
+            )));
+        }
+
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| ProviderError::Api(e.to_string()))?;
+        body.get("result")
+            .and_then(parse_playlist)
+            .ok_or_else(|| ProviderError::Api("Неверный ответ при смене видимости".to_string()))
+    }
+
+    pub async fn playlist_move_track(
+        &self,
+        playlist_kind: &str,
+        from_idx: usize,
+        to_idx: usize,
+    ) -> Result<(), ProviderError> {
+        if from_idx == to_idx {
+            return Ok(());
+        }
+        let sess = self.session().await?;
+        let info = self
+            .get_json(
+                &format!("/users/{}/playlists/{playlist_kind}", sess.account.uid),
+                &sess.token,
+            )
+            .await?;
+        let result = info
+            .get("result")
+            .ok_or_else(|| ProviderError::Api("Плейлист не найден".to_string()))?;
+        let revision = result
+            .get("revision")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1);
+        let tracks = result
+            .get("tracks")
+            .and_then(|t| t.as_array())
+            .ok_or_else(|| ProviderError::Api("Треки плейлиста не найдены".to_string()))?;
+
+        if from_idx >= tracks.len() || to_idx >= tracks.len() {
+            return Err(ProviderError::Api("Некорректный индекс трека".to_string()));
+        }
+
+        let item = &tracks[from_idx];
+        let raw = item.get("track").unwrap_or(item);
+        let track_id = value_to_id(raw.get("id"))
+            .ok_or_else(|| ProviderError::Api("Не найден ID трека".to_string()))?;
+        let album_id = item
+            .get("albumId")
+            .and_then(|v| value_to_id(Some(v)))
+            .or_else(|| {
+                raw.get("albums")
+                    .and_then(|a| a.as_array())
+                    .and_then(|arr| arr.first())
+                    .and_then(|al| value_to_id(al.get("id")))
+            });
+
+        let mut track_obj = json!({ "id": track_id });
+        if let Some(aid) = album_id {
+            track_obj["albumId"] = json!(aid);
+        }
+
+        let diff = json!([
+            {
+                "op": "delete",
+                "from": from_idx,
+                "to": from_idx + 1
+            },
+            {
+                "op": "insert",
+                "at": to_idx,
+                "tracks": [track_obj]
+            }
+        ])
+        .to_string();
+        let rev_str = revision.to_string();
+
+        let resp = self
+            .client
+            .post(format!(
+                "{API_BASE}/users/{}/playlists/{playlist_kind}/change-relative",
+                sess.account.uid
+            ))
+            .header("Authorization", format!("OAuth {}", sess.token))
+            .header("X-Yandex-Music-Client", CLIENT_HEADER)
+            .form(&[("diff", diff.as_str()), ("revision", rev_str.as_str())])
+            .send()
+            .await
+            .map_err(|e| ProviderError::Network(e.to_string()))?;
+
+        if !resp.status().is_success() {
+            return Err(ProviderError::Api(format!(
+                "Не удалось переместить трек: HTTP {}",
                 resp.status()
             )));
         }
@@ -1080,6 +1358,29 @@ fn parse_album(val: &Value) -> Option<Album> {
         .and_then(|a| a.as_array())
         .map(|arr| arr.iter().filter_map(parse_artist).collect())
         .unwrap_or_default();
+    let labels = val
+        .get("labels")
+        .and_then(|l| l.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    if let Some(name) = item.as_str() {
+                        Some(Label {
+                            id: name.to_string(),
+                            name: name.to_string(),
+                        })
+                    } else {
+                        let name = item.get("name").and_then(|v| v.as_str())?;
+                        let id = value_to_id(item.get("id")).unwrap_or_else(|| name.to_string());
+                        Some(Label {
+                            id,
+                            name: name.to_string(),
+                        })
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     Some(Album {
         id,
@@ -1089,6 +1390,7 @@ fn parse_album(val: &Value) -> Option<Album> {
         cover_url: format_cover_url(cover_uri, "400x400"),
         artists,
         content_kind: detect_content_kind(val),
+        labels,
     })
 }
 
@@ -1168,6 +1470,10 @@ fn parse_playlist(val: &Value) -> Option<Playlist> {
         .get("trackCount")
         .and_then(|v| v.as_u64())
         .unwrap_or(0) as u32;
+    let visibility = val
+        .get("visibility")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
 
     Some(Playlist {
         id,
@@ -1176,6 +1482,7 @@ fn parse_playlist(val: &Value) -> Option<Playlist> {
         description,
         cover_url: format_cover_url(cover_uri, "400x400"),
         track_count,
+        visibility,
     })
 }
 

@@ -136,8 +136,15 @@ function Toggle({
 
 export function SettingsView() {
   const { settings, patchSettings, resetSettings } = useSettingsStore();
-  const { account, authBusy, authError, startOAuth, loginWithToken, logout } =
-    useMusicStore();
+  const {
+    account,
+    authBusy,
+    authError,
+    startOAuth,
+    loginWithToken,
+    logout,
+    checkForUpdates,
+  } = useMusicStore();
   const [tab, setTab] = useState<TabId>("appearance");
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [devices, setDevices] = useState<string[]>([]);
@@ -1187,7 +1194,7 @@ export function SettingsView() {
                     className="mt-0.5 text-[11px]"
                     style={{ color: "var(--av-text-muted)" }}
                   >
-                    Текущая версия: v{updateState.info?.currentVersion ?? "0.3.1"}
+                    Текущая версия: v{updateState.info?.currentVersion ?? "0.4.0"}
                   </div>
                 </div>
                 <button
@@ -1195,16 +1202,18 @@ export function SettingsView() {
                   disabled={updateState.checking}
                   onClick={() => {
                     setUpdateState((s) => ({ ...s, checking: true, error: null }));
-                    invoke<{
-                      currentVersion: string;
-                      latestVersion: string;
-                      hasUpdate: boolean;
-                      releaseUrl: string;
-                      downloadUrl?: string | null;
-                    }>("check_for_updates")
-                      .then((info) =>
-                        setUpdateState({ checking: false, error: null, info })
-                      )
+                    checkForUpdates(true)
+                      .then((info) => {
+                        if (info) {
+                          setUpdateState({ checking: false, error: null, info });
+                        } else {
+                          setUpdateState((s) => ({
+                            ...s,
+                            checking: false,
+                            error: "Не удалось проверить обновления",
+                          }));
+                        }
+                      })
                       .catch((e) =>
                         setUpdateState((s) => ({
                           ...s,

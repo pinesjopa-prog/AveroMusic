@@ -31,6 +31,13 @@ pub struct Artist {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Label {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Album {
     pub id: String,
     pub provider_id: String,
@@ -39,6 +46,8 @@ pub struct Album {
     pub cover_url: Option<String>,
     pub artists: Vec<Artist>,
     pub content_kind: ContentKind,
+    #[serde(default)]
+    pub labels: Vec<Label>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +74,8 @@ pub struct Playlist {
     pub description: Option<String>,
     pub cover_url: Option<String>,
     pub track_count: u32,
+    #[serde(default)]
+    pub visibility: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,6 +162,22 @@ pub struct AccountInfo {
 pub struct AlbumDetails {
     pub album: Album,
     pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistDetails {
+    pub artist: Artist,
+    pub tracks: Vec<Track>,
+    pub albums: Vec<Album>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabelDetails {
+    pub label: Label,
+    pub albums: Vec<Album>,
+    pub artists: Vec<Artist>,
 }
 
 #[derive(Debug, Error)]
