@@ -193,12 +193,23 @@ function TrackTable({
                 <CoverThumb src={track.coverUrl} alt={track.title} />
                 <div className="min-w-0">
                   <div
-                    className="truncate font-medium leading-tight"
+                    className="flex items-center gap-1.5 truncate font-medium leading-tight"
                     style={{
                       color: active ? "var(--av-accent)" : "var(--av-text)",
                     }}
                   >
-                    {track.title}
+                    <span className="truncate">{track.title}</span>
+                    {track.providerId !== "yandex" && (
+                      <span
+                        className="shrink-0 rounded-[3px] border px-1 py-0 text-[9px] font-semibold uppercase tracking-wide"
+                        style={{
+                          borderColor: "var(--av-border-strong)",
+                          color: "var(--av-text-muted)",
+                        }}
+                      >
+                        {track.providerId === "youtube" ? "YT" : "SC"}
+                      </span>
+                    )}
                   </div>
                   <div
                     className="truncate text-[11px] leading-tight"
@@ -245,7 +256,7 @@ function TrackTable({
                     fill={track.liked ? "currentColor" : "none"}
                   />
                 </button>
-                {onStartWave && (
+                {onStartWave && track.providerId === "yandex" && (
                   <button
                     type="button"
                     aria-label="Волна по треку"
@@ -259,7 +270,7 @@ function TrackTable({
                     <Radio className="h-3.5 w-3.5" />
                   </button>
                 )}
-                {onAddToPlaylist && (
+                {onAddToPlaylist && track.providerId === "yandex" && (
                   <button
                     type="button"
                     aria-label="Добавить в плейлист"
@@ -701,7 +712,7 @@ export function MainWindow() {
             className="text-[10px] tabular-nums"
             style={{ color: "var(--av-text-subtle)" }}
           >
-            0.2
+            0.3
           </span>
         </div>
 
@@ -845,6 +856,61 @@ export function MainWindow() {
             className="border-t p-2"
             style={{ borderColor: "var(--av-border)" }}
           >
+            {updateBanner && (
+              <div
+                className="mb-1.5 border p-2 text-[11px]"
+                style={{
+                  borderColor: "var(--av-accent)",
+                  borderRadius: "var(--av-radius)",
+                  background: "var(--av-accent-soft)",
+                }}
+              >
+                <div className="mb-1.5 flex items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <Download
+                      className="h-3 w-3 shrink-0"
+                      style={{ color: "var(--av-accent)" }}
+                    />
+                    <span className="truncate font-medium">
+                      Доступно v{updateBanner.latestVersion}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Скрыть уведомление об обновлении"
+                    onClick={() => setUpdateBanner(null)}
+                    className="av-icon-btn h-5 w-5 shrink-0"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      invoke("open_release_url", {
+                        url:
+                          updateBanner.downloadUrl || updateBanner.releaseUrl,
+                      }).catch(() => {})
+                    }
+                    className="av-btn-primary h-6 flex-1 px-2 text-[10.5px]"
+                  >
+                    Скачать
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      invoke("open_release_url", {
+                        url: updateBanner.releaseUrl,
+                      }).catch(() => {})
+                    }
+                    className="av-btn h-6 px-2 text-[10.5px]"
+                  >
+                    Инфо
+                  </button>
+                </div>
+              </div>
+            )}
             <div
               className="mb-1.5 flex items-center justify-between gap-2 border px-2.5 py-1.5"
               style={{
@@ -912,61 +978,9 @@ export function MainWindow() {
           className={`flex min-w-0 flex-1 flex-col overflow-y-auto ${patternClass}`}
           style={{ padding: "var(--av-pad-y) var(--av-pad-x)" }}
         >
-          {updateBanner && (
-            <div
-              className="mb-3 flex flex-wrap items-center justify-between gap-2 border px-3 py-2 text-[12px]"
-              style={{
-                borderColor: "var(--av-accent)",
-                borderRadius: "var(--av-radius)",
-                background: "var(--av-accent-soft)",
-              }}
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <Download
-                  className="h-3.5 w-3.5 shrink-0"
-                  style={{ color: "var(--av-accent)" }}
-                />
-                <span className="truncate font-medium">
-                  Доступна новая версия Avero Music v{updateBanner.latestVersion}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    invoke("open_release_url", {
-                      url: updateBanner.downloadUrl || updateBanner.releaseUrl,
-                    }).catch(() => {})
-                  }
-                  className="av-btn-primary h-7 px-2.5 text-[11px]"
-                >
-                  Скачать
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    invoke("open_release_url", {
-                      url: updateBanner.releaseUrl,
-                    }).catch(() => {})
-                  }
-                  className="av-btn h-7 px-2.5 text-[11px]"
-                >
-                  Что нового
-                </button>
-                <button
-                  type="button"
-                  aria-label="Скрыть уведомление об обновлении"
-                  onClick={() => setUpdateBanner(null)}
-                  className="av-icon-btn h-7 w-7"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
           {isSettings ? (
             <SettingsView />
-          ) : !music.account && section !== "downloads" ? (
+          ) : !music.account && section !== "downloads" && section !== "search" ? (
             <div>
               <header
                 className="mb-4 flex items-center justify-between gap-4 border-b pb-3"
@@ -1187,40 +1201,104 @@ export function MainWindow() {
           ) : section === "search" ? (
             <div className="space-y-5">
               <header
-                className="flex items-center gap-3 border-b pb-3"
+                className="flex flex-col gap-2.5 border-b pb-3"
                 style={{ borderColor: "var(--av-border)" }}
               >
-                <div className="relative w-full max-w-[460px]">
-                  <Search
-                    className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2"
-                    style={{ color: "var(--av-text-subtle)" }}
-                  />
-                  <input
-                    type="text"
-                    autoFocus
-                    value={music.searchQuery}
-                    onChange={(e) => music.setSearchQuery(e.target.value)}
-                    placeholder="Треки, альбомы, исполнители, плейлисты..."
-                    aria-label="Поиск по Яндекс Музыке"
-                    className="av-input w-full pr-8 pl-8"
-                  />
-                  {music.searchQuery && (
-                    <button
-                      type="button"
-                      aria-label="Очистить поиск"
-                      onClick={() => music.setSearchQuery("")}
-                      className="av-icon-btn absolute top-1/2 right-1.5 h-5 w-5 -translate-y-1/2"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="relative w-full max-w-[460px]">
+                    <Search
+                      className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2"
+                      style={{ color: "var(--av-text-subtle)" }}
+                    />
+                    <input
+                      type="text"
+                      autoFocus
+                      value={music.searchQuery}
+                      onChange={(e) => music.setSearchQuery(e.target.value)}
+                      placeholder={
+                        music.searchProvider === "yandex"
+                          ? "Треки, альбомы, исполнители, плейлисты..."
+                          : `Поиск треков в ${
+                              music.searchProvider === "youtube"
+                                ? "YouTube Music"
+                                : "SoundCloud"
+                            }...`
+                      }
+                      aria-label="Поиск музыки"
+                      className="av-input w-full pr-8 pl-8"
+                    />
+                    {music.searchQuery && (
+                      <button
+                        type="button"
+                        aria-label="Очистить поиск"
+                        onClick={() => music.setSearchQuery("")}
+                        className="av-icon-btn absolute top-1/2 right-1.5 h-5 w-5 -translate-y-1/2"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        { id: "yandex", label: "Яндекс Музыка" },
+                        { id: "youtube", label: "YouTube Music (эксп.)" },
+                        { id: "soundcloud", label: "SoundCloud (эксп.)" },
+                      ] as const
+                    ).map((src) => {
+                      const active = music.searchProvider === src.id;
+                      return (
+                        <button
+                          key={src.id}
+                          type="button"
+                          onClick={() => music.setSearchProvider(src.id)}
+                          className="cursor-pointer border px-2.5 py-1 text-[11.5px] font-medium transition-colors"
+                          style={{
+                            borderRadius: "var(--av-radius)",
+                            borderColor: active
+                              ? "var(--av-accent)"
+                              : "var(--av-border)",
+                            background: active
+                              ? "var(--av-accent-soft)"
+                              : "transparent",
+                            color: active
+                              ? "var(--av-accent)"
+                              : "var(--av-text-muted)",
+                          }}
+                        >
+                          {src.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div
+                  className="text-[11px]"
+                  style={{ color: "var(--av-text-subtle)" }}
+                >
+                  Основной поиск — Яндекс Музыка. YouTube Music и SoundCloud
+                  работают в экспериментальном режиме (поиск треков).
                 </div>
               </header>
 
-              {!music.searchQuery.trim() ? (
+              {music.searchProvider === "yandex" && !music.account ? (
+                <AuthGate />
+              ) : music.searchError ? (
                 <EmptyState
                   icon={<Search className="h-4 w-4" />}
-                  title="Поиск по Яндекс Музыке"
+                  title="Ошибка поиска"
+                  description={music.searchError}
+                />
+              ) : !music.searchQuery.trim() ? (
+                <EmptyState
+                  icon={<Search className="h-4 w-4" />}
+                  title={
+                    music.searchProvider === "yandex"
+                      ? "Поиск по Яндекс Музыке"
+                      : music.searchProvider === "youtube"
+                      ? "Поиск по YouTube Music (эксп.)"
+                      : "Поиск по SoundCloud (эксп.)"
+                  }
                   description="Введите название трека, альбома или имя исполнителя — результаты появятся автоматически."
                 />
               ) : music.loading ? (

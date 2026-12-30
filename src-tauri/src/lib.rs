@@ -5,6 +5,7 @@ pub mod config;
 pub mod core;
 pub mod downloads;
 pub mod integrations;
+pub mod likes;
 pub mod providers;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,15 +22,18 @@ use crate::auth::AuthStore;
 use crate::cache::{CacheManager, CacheStats};
 use crate::config::{AppSettings, ConfigManager};
 use crate::core::models::{
-    AccountInfo, Album, AlbumDetails, Artist, Lyrics, Playlist, ProviderInfo, SearchResult,
-    StreamSource, Track, WaveSession, WaveSettings,
+    AccountInfo, Album, AlbumDetails, Artist, AudioQuality, Lyrics, Playlist, ProviderInfo,
+    SearchResult, StreamSource, Track, WaveSession, WaveSettings,
 };
 use crate::core::provider::{MusicProvider, ProviderRegistry};
 use crate::downloads::{DownloadManager, DownloadedTrack};
 use crate::integrations::bridge::MusicBridgeManager;
 use crate::integrations::discord::DiscordRpcManager;
 use crate::integrations::smtc::SmtcManager;
+use crate::likes::ExternalLikesStore;
+use crate::providers::soundcloud::SoundcloudProvider;
 use crate::providers::yandex::YandexProvider;
+use crate::providers::youtube::YoutubeProvider;
 
 const YANDEX_OAUTH_URL: &str =
     "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d";
@@ -38,6 +42,9 @@ pub struct AppState {
     pub config: ConfigManager,
     pub auth: Arc<AuthStore>,
     pub yandex: Arc<YandexProvider>,
+    pub youtube: Arc<YoutubeProvider>,
+    pub soundcloud: Arc<SoundcloudProvider>,
+    pub external_likes: Arc<ExternalLikesStore>,
     pub providers: ProviderRegistry,
     pub audio: Arc<AudioEngine>,
     pub downloads: Arc<DownloadManager>,
@@ -460,17 +467,68 @@ fn downloads_list(state: State<'_, AppState>) -> Vec<DownloadedTrack> {
     state.downloads.list()
 }
 
+async fn resolve_track_stream(
+    state: &AppState,
+    track_id: &str,
+    quality: AudioQuality,
+) -> Result<StreamSource, String> {
+    if track_id.starts_with("yt:") {
+        state
+            .youtube
+            .get_track_stream(track_id, quality)
+            .await
+            .map_err(String::from)
+    } else if track_id.starts_with("sc:") {
+        state
+            .soundcloud
+            .get_track_stream(track_id, quality)
+            .await
+            .map_err(String::from)
+    } else {
+        state
+            .yandex
+            .get_track_stream(track_id, quality)
+            .await
+            .map_err(String::from)
+    }
+}
+
+#[tauri::command]
+async fn provider_search(
+    state: State<'_, AppState>,
+    provider_id: String,
+    query: String,
+) -> Result<SearchResult, String> {
+    let hide = state.config.get().content.hide_podcasts_and_audiobooks;
+    let res = match provider_id.as_str() {
+        "youtube" => state.youtube.search(&query).await.map_err(String::from)?,
+        "soundcloud" => state.soundcloud.search(&query).await.map_err(String::from)?,
+        _ => state.yandex.search(&query).await.map_err(String::from)?,
+    };
+    Ok(ProviderRegistry::filter_search(res, hide))
+}
+
+#[tauri::command]
+fn external_get_liked_tracks(state: State<'_, AppState>) -> Vec<Track> {
+    state.external_likes.list()
+}
+
+#[tauri::command]
+fn external_toggle_like(
+    state: State<'_, AppState>,
+    track: Track,
+    liked: bool,
+) -> Result<(), String> {
+    state.external_likes.toggle(track, liked)
+}
+
 #[tauri::command]
 async fn downloads_save_track(
     state: State<'_, AppState>,
     track: Track,
 ) -> Result<DownloadedTrack, String> {
     let quality = state.config.get().content.audio_quality;
-    let stream = state
-        .yandex
-        .get_track_stream(&track.id, quality)
-        .await
-        .map_err(String::from)?;
+    let stream = resolve_track_stream(&state, &track.id, quality).await?;
 
     let resp = state
         .http
@@ -596,11 +654,7 @@ async fn audio_play_track(
         });
     }
 
-    let stream = state
-        .yandex
-        .get_track_stream(&track_id, quality)
-        .await
-        .map_err(String::from)?;
+    let stream = resolve_track_stream(&state, &track_id, quality).await?;
 
     let mut resp = state
         .http
@@ -1008,7 +1062,13 @@ pub fn run() {
             let initial_integrations = initial_cfg.integrations;
             let auth = Arc::new(AuthStore::load(config_dir.join("auth.json")));
             let yandex = Arc::new(YandexProvider::new());
-            let providers = ProviderRegistry::new(vec![yandex.clone()]);
+            let youtube = Arc::new(YoutubeProvider::new());
+            let soundcloud = Arc::new(SoundcloudProvider::new());
+            let providers = ProviderRegistry::new(vec![
+                yandex.clone(),
+                youtube.clone(),
+                soundcloud.clone(),
+            ]);
             let audio = Arc::new(AudioEngine::new(app.handle().clone()));
             audio.set_eq(
                 initial_audio.eq_enabled,
@@ -1023,6 +1083,8 @@ pub fn run() {
                 .unwrap_or_else(|_| config_dir.clone());
             let downloads = Arc::new(DownloadManager::load(data_dir.join("downloads")));
             let cache = Arc::new(CacheManager::load(data_dir.join("cache")));
+            let external_likes =
+                Arc::new(ExternalLikesStore::load(data_dir.join("external_likes.json")));
             let http = reqwest::Client::builder()
                 .user_agent(concat!("AveroMusic/", env!("CARGO_PKG_VERSION")))
                 .build()
@@ -1043,6 +1105,9 @@ pub fn run() {
                 config,
                 auth: auth.clone(),
                 yandex: yandex.clone(),
+                youtube,
+                soundcloud,
+                external_likes,
                 providers,
                 audio,
                 downloads,
@@ -1165,6 +1230,9 @@ pub fn run() {
             yandex_get_album_tracks,
             yandex_get_liked_artists,
             yandex_search,
+            provider_search,
+            external_get_liked_tracks,
+            external_toggle_like,
             yandex_wave_tracks,
             yandex_wave_feedback,
             yandex_playlist_create,

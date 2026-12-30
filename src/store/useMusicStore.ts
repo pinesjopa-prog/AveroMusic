@@ -19,6 +19,7 @@ import type {
 
 export type RepeatMode = "off" | "all" | "one";
 export type QueueSource = "list" | "wave";
+export type SearchProvider = "yandex" | "youtube" | "soundcloud";
 
 interface AudioProgressEvent {
   trackId: string;
@@ -80,6 +81,8 @@ interface MusicState {
   waveLoadingMore: boolean;
   seenWaveIds: string[];
   searchQuery: string;
+  searchProvider: SearchProvider;
+  searchError: string | null;
   searchResult: SearchResult | null;
 
   downloads: DownloadedTrack[];
@@ -129,7 +132,8 @@ interface MusicState {
   startWaveByTrack: (track: Track) => Promise<void>;
   resetToPersonalWave: () => Promise<void>;
   setSearchQuery: (q: string) => void;
-  runSearch: (q: string) => Promise<void>;
+  setSearchProvider: (p: SearchProvider) => void;
+  runSearch: (q: string, provider?: SearchProvider) => Promise<void>;
 
   loadDownloads: () => Promise<void>;
   downloadTrack: (track: Track) => Promise<void>;
@@ -169,6 +173,8 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   waveLoadingMore: false,
   seenWaveIds: [],
   searchQuery: "",
+  searchProvider: "yandex",
+  searchError: null,
   searchResult: null,
 
   downloads: [],
@@ -204,6 +210,19 @@ export const useMusicStore = create<MusicState>((set, get) => ({
 
   initAuth: async () => {
     get().loadDownloads();
+    try {
+      const extLiked = await invoke<Track[]>("external_get_liked_tracks");
+      if (extLiked.length > 0) {
+        set((s) => {
+          const map = new Map<string, Track>();
+          for (const t of extLiked) map.set(t.id, { ...t, liked: true });
+          for (const t of s.likedTracks) map.set(t.id, t);
+          return { likedTracks: Array.from(map.values()) };
+        });
+      }
+    } catch {
+      // Ignore outside Tauri
+    }
     try {
       const account = await invoke<AccountInfo | null>("yandex_get_account");
       set({ account });
@@ -356,11 +375,23 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   },
 
   loadLikedTracks: async () => {
-    if (!get().account) return;
     set({ loading: true });
     try {
-      const tracks = await invoke<Track[]>("yandex_get_liked_tracks");
-      set({ likedTracks: tracks, loading: false });
+      const [yaTracks, extTracks] = await Promise.all([
+        get().account
+          ? invoke<Track[]>("yandex_get_liked_tracks")
+          : Promise.resolve([]),
+        invoke<Track[]>("external_get_liked_tracks").catch(() => [] as Track[]),
+      ]);
+      const seen = new Set<string>();
+      const merged: Track[] = [];
+      for (const t of [...extTracks, ...yaTracks]) {
+        if (!seen.has(t.id)) {
+          seen.add(t.id);
+          merged.push({ ...t, liked: true });
+        }
+      }
+      set({ likedTracks: merged, loading: false });
     } catch {
       set({ loading: false });
     }
@@ -628,20 +659,38 @@ export const useMusicStore = create<MusicState>((set, get) => ({
 
   setSearchQuery: (q) => set({ searchQuery: q }),
 
-  runSearch: async (q) => {
-    if (!get().account || !q.trim()) {
-      set({ searchResult: null });
+  setSearchProvider: (p) => {
+    set({ searchProvider: p, searchError: null, searchResult: null });
+    const q = get().searchQuery;
+    if (q.trim()) {
+      get().runSearch(q, p);
+    }
+  },
+
+  runSearch: async (q, providerOverride) => {
+    const provider = providerOverride ?? get().searchProvider;
+    const trimmed = q.trim();
+    if (!trimmed) {
+      set({ searchResult: null, searchError: null });
       return;
     }
-    set({ loading: true });
+    if (provider === "yandex" && !get().account) {
+      set({ searchResult: null, searchError: null });
+      return;
+    }
+    set({ loading: true, searchError: null });
     try {
-      const result = await invoke<SearchResult>("yandex_search", {
-        query: q.trim(),
-      });
+      const result =
+        provider === "yandex"
+          ? await invoke<SearchResult>("yandex_search", { query: trimmed })
+          : await invoke<SearchResult>("provider_search", {
+              providerId: provider,
+              query: trimmed,
+            });
       result.tracks = syncLikedFlags(result.tracks, get().likedTracks);
-      set({ searchResult: result, loading: false });
-    } catch {
-      set({ loading: false });
+      set({ searchResult: result, loading: false, searchError: null });
+    } catch (e) {
+      set({ searchResult: null, loading: false, searchError: String(e) });
     }
   },
 
@@ -889,7 +938,11 @@ export const useMusicStore = create<MusicState>((set, get) => ({
   toggleLike: async (track) => {
     const nextLiked = !track.liked;
     try {
-      await invoke("yandex_toggle_like", { trackId: track.id, liked: nextLiked });
+      if (track.providerId === "yandex") {
+        await invoke("yandex_toggle_like", { trackId: track.id, liked: nextLiked });
+      } else {
+        await invoke("external_toggle_like", { track, liked: nextLiked });
+      }
       const patch = (t: Track) =>
         t.id === track.id ? { ...t, liked: nextLiked } : t;
       set((s) => {
