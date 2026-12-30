@@ -522,6 +522,81 @@ fn external_toggle_like(
     state.external_likes.toggle(track, liked)
 }
 
+const YT_VR_UA: &str = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+
+async fn download_stream_to_file(
+    http: &reqwest::Client,
+    stream: &StreamSource,
+    dest_path: &std::path::Path,
+) -> Result<String, String> {
+    use std::io::Write;
+
+    if stream.codec == "mp3-hls" || stream.url.contains(".m3u8") {
+        let m3u8 = http
+            .get(&stream.url)
+            .send()
+            .await
+            .map_err(|e| format!("Ошибка загрузки плейлиста HLS: {e}"))?
+            .text()
+            .await
+            .map_err(|e| format!("Ошибка чтения плейлиста HLS: {e}"))?;
+
+        let mut file = std::fs::File::create(dest_path)
+            .map_err(|e| format!("Ошибка создания аудиофайла: {e}"))?;
+
+        let mut count = 0usize;
+        for line in m3u8.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let seg = http
+                .get(trimmed)
+                .send()
+                .await
+                .map_err(|e| format!("Ошибка загрузки сегмента HLS: {e}"))?;
+            if !seg.status().is_success() {
+                return Err(format!("Ошибка сегмента HLS: HTTP {}", seg.status()));
+            }
+            let bytes = seg
+                .bytes()
+                .await
+                .map_err(|e| format!("Ошибка чтения сегмента HLS: {e}"))?;
+            file.write_all(&bytes)
+                .map_err(|e| format!("Ошибка записи сегмента HLS: {e}"))?;
+            count += 1;
+        }
+        if count == 0 {
+            return Err("HLS-плейлист пуст".to_string());
+        }
+        return Ok("mp3".to_string());
+    }
+
+    let mut req = http.get(&stream.url);
+    if stream.url.contains("googlevideo.com") {
+        req = req.header("User-Agent", YT_VR_UA);
+    }
+    let mut resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Ошибка загрузки аудиопотока: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Ошибка загрузки аудио: HTTP {}", resp.status()));
+    }
+
+    let mut file = std::fs::File::create(dest_path)
+        .map_err(|e| format!("Ошибка создания файла кеша: {e}"))?;
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Ошибка чтения аудиопотока: {e}"))?
+    {
+        file.write_all(&chunk)
+            .map_err(|e| format!("Ошибка записи аудиофайла: {e}"))?;
+    }
+    Ok(stream.codec.clone())
+}
+
 #[tauri::command]
 async fn downloads_save_track(
     state: State<'_, AppState>,
@@ -530,20 +605,25 @@ async fn downloads_save_track(
     let quality = state.config.get().content.audio_quality;
     let stream = resolve_track_stream(&state, &track.id, quality).await?;
 
-    let resp = state
-        .http
-        .get(&stream.url)
-        .send()
-        .await
-        .map_err(|e| format!("Ошибка загрузки трека: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Ошибка загрузки: HTTP {}", resp.status()));
-    }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Ошибка чтения файла: {e}"))?
-        .to_vec();
+    let final_codec = if stream.codec == "mp3-hls" {
+        "mp3".to_string()
+    } else {
+        stream.codec.clone()
+    };
+    let tmp_path = std::env::temp_dir().join(format!(
+        "avero_dl_{}_{}.{}",
+        std::process::id(),
+        track
+            .id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect::<String>(),
+        final_codec
+    ));
+    let actual_codec = download_stream_to_file(&state.http, &stream, &tmp_path).await?;
+    let bytes = std::fs::read(&tmp_path)
+        .map_err(|e| format!("Ошибка чтения загруженного файла: {e}"))?;
+    let _ = std::fs::remove_file(&tmp_path);
 
     let cover_bytes = match track.cover_url.as_deref() {
         Some(url) if !url.is_empty() => match state.http.get(url).send().await {
@@ -555,7 +635,7 @@ async fn downloads_save_track(
 
     state
         .downloads
-        .save(track, &bytes, &stream.codec, cover_bytes.as_deref())
+        .save(track, &bytes, &actual_codec, cover_bytes.as_deref())
 }
 
 #[tauri::command]
@@ -655,43 +735,29 @@ async fn audio_play_track(
     }
 
     let stream = resolve_track_stream(&state, &track_id, quality).await?;
+    let initial_codec = if stream.codec == "mp3-hls" {
+        "mp3"
+    } else {
+        stream.codec.as_str()
+    };
 
-    let mut resp = state
-        .http
-        .get(&stream.url)
-        .send()
-        .await
-        .map_err(|e| format!("Ошибка загрузки аудиопотока: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Ошибка загрузки аудио: HTTP {}", resp.status()));
-    }
-
-    let dest_path = state.cache.put_stream_path(&track_id, &stream.codec);
-    {
-        use std::io::Write;
-        let mut file = std::fs::File::create(&dest_path)
-            .map_err(|e| format!("Ошибка создания файла кеша: {e}"))?;
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| format!("Ошибка чтения аудиопотока: {e}"))?
-        {
-            file.write_all(&chunk)
-                .map_err(|e| format!("Ошибка записи аудиофайла: {e}"))?;
-        }
-    }
+    let dest_path = state.cache.put_stream_path(&track_id, initial_codec);
+    let final_codec = download_stream_to_file(&state.http, &stream, &dest_path).await?;
 
     state.cache.register_file(
         &track_id,
         dest_path.clone(),
-        &stream.codec,
+        &final_codec,
         content.cache_limit_mb,
     );
 
     state
         .audio
-        .play_file(dest_path, Some(stream.codec.clone()), track_id, duration_ms);
-    Ok(stream)
+        .play_file(dest_path, Some(final_codec.clone()), track_id, duration_ms);
+    Ok(StreamSource {
+        codec: final_codec,
+        ..stream
+    })
 }
 
 #[tauri::command]

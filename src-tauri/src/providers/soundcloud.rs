@@ -233,75 +233,108 @@ impl MusicProvider for SoundcloudProvider {
         _quality: AudioQuality,
     ) -> Result<StreamSource, ProviderError> {
         let sc_id = track_id.strip_prefix("sc:").unwrap_or(track_id);
-        let cid = self.get_client_id(false).await?;
-        let info_url = format!("https://api-v2.soundcloud.com/tracks/{sc_id}?client_id={cid}");
+        let mut last_status = None;
+        for attempt in 0..2 {
+            let cid = self.get_client_id(attempt > 0).await?;
+            let info_url = format!("https://api-v2.soundcloud.com/tracks/{sc_id}?client_id={cid}");
 
-        let resp = self
-            .http
-            .get(&info_url)
-            .send()
-            .await
-            .map_err(|e| ProviderError::Network(format!("SoundCloud track error: {e}")))?;
-        if !resp.status().is_success() {
-            return Err(ProviderError::Api(format!(
-                "SoundCloud track HTTP {}",
-                resp.status()
-            )));
+            let resp = self
+                .http
+                .get(&info_url)
+                .send()
+                .await
+                .map_err(|e| ProviderError::Network(format!("SoundCloud track error: {e}")))?;
+            let status = resp.status();
+            if status.as_u16() == 401 || status.as_u16() == 403 {
+                last_status = Some(status);
+                continue;
+            }
+            if !status.is_success() {
+                return Err(ProviderError::Api(format!(
+                    "SoundCloud track HTTP {status}"
+                )));
+            }
+
+            let data: Value = resp
+                .json()
+                .await
+                .map_err(|e| ProviderError::Api(format!("SoundCloud JSON error: {e}")))?;
+
+            let transcodings = data["media"]["transcodings"]
+                .as_array()
+                .ok_or_else(|| ProviderError::Api("Нет потоков SoundCloud для трека".into()))?;
+
+            let chosen = transcodings
+                .iter()
+                .find(|t| {
+                    t["format"]["protocol"].as_str() == Some("progressive")
+                        && t["format"]["mime_type"]
+                            .as_str()
+                            .unwrap_or("")
+                            .contains("mpeg")
+                })
+                .or_else(|| {
+                    transcodings.iter().find(|t| {
+                        t["format"]["protocol"].as_str() == Some("hls")
+                            && t["format"]["mime_type"]
+                                .as_str()
+                                .unwrap_or("")
+                                .contains("mpeg")
+                    })
+                })
+                .or_else(|| {
+                    transcodings
+                        .iter()
+                        .find(|t| t["format"]["protocol"].as_str() == Some("progressive"))
+                })
+                .or_else(|| {
+                    transcodings
+                        .iter()
+                        .find(|t| t["format"]["protocol"].as_str() == Some("hls"))
+                })
+                .ok_or_else(|| {
+                    ProviderError::Api("Не найден аудиопоток SoundCloud".into())
+                })?;
+
+            let is_hls = chosen["format"]["protocol"].as_str() == Some("hls");
+            let tc_url = chosen["url"]
+                .as_str()
+                .ok_or_else(|| ProviderError::Api("Пустой URL транскодинга SoundCloud".into()))?;
+
+            let sep = if tc_url.contains('?') { '&' } else { '?' };
+            let stream_info: Value = self
+                .http
+                .get(format!("{tc_url}{sep}client_id={cid}"))
+                .send()
+                .await
+                .map_err(|e| ProviderError::Network(format!("SoundCloud stream error: {e}")))?
+                .json()
+                .await
+                .map_err(|e| ProviderError::Api(format!("SoundCloud stream JSON error: {e}")))?;
+
+            let url = stream_info["url"]
+                .as_str()
+                .ok_or_else(|| {
+                    ProviderError::Api("Не удалось получить URL аудио SoundCloud".into())
+                })?
+                .to_string();
+
+            return Ok(StreamSource {
+                url,
+                quality: AudioQuality::High,
+                codec: if is_hls {
+                    "mp3-hls".to_string()
+                } else {
+                    "mp3".to_string()
+                },
+                bitrate_kbps: Some(128),
+            });
         }
 
-        let data: Value = resp
-            .json()
-            .await
-            .map_err(|e| ProviderError::Api(format!("SoundCloud JSON error: {e}")))?;
-
-        let transcodings = data["media"]["transcodings"]
-            .as_array()
-            .ok_or_else(|| ProviderError::Api("Нет потоков SoundCloud для трека".into()))?;
-
-        let progressive = transcodings
-            .iter()
-            .find(|t| {
-                t["format"]["protocol"].as_str() == Some("progressive")
-                    && t["format"]["mime_type"]
-                        .as_str()
-                        .unwrap_or("")
-                        .contains("mpeg")
-            })
-            .or_else(|| {
-                transcodings
-                    .iter()
-                    .find(|t| t["format"]["protocol"].as_str() == Some("progressive"))
-            })
-            .ok_or_else(|| {
-                ProviderError::Api("Не найден progressive MP3 поток SoundCloud".into())
-            })?;
-
-        let tc_url = progressive["url"]
-            .as_str()
-            .ok_or_else(|| ProviderError::Api("Пустой URL транскодинга SoundCloud".into()))?;
-
-        let sep = if tc_url.contains('?') { '&' } else { '?' };
-        let stream_info: Value = self
-            .http
-            .get(format!("{tc_url}{sep}client_id={cid}"))
-            .send()
-            .await
-            .map_err(|e| ProviderError::Network(format!("SoundCloud stream error: {e}")))?
-            .json()
-            .await
-            .map_err(|e| ProviderError::Api(format!("SoundCloud stream JSON error: {e}")))?;
-
-        let url = stream_info["url"]
-            .as_str()
-            .ok_or_else(|| ProviderError::Api("Не удалось получить URL аудио SoundCloud".into()))?
-            .to_string();
-
-        Ok(StreamSource {
-            url,
-            quality: AudioQuality::High,
-            codec: "mp3".to_string(),
-            bitrate_kbps: Some(128),
-        })
+        Err(ProviderError::Api(format!(
+            "SoundCloud auth error: {:?}",
+            last_status
+        )))
     }
 
     async fn get_lyrics(&self, _track_id: &str) -> Result<Option<Lyrics>, ProviderError> {

@@ -238,6 +238,9 @@ impl YoutubeProvider {
         &self,
         video_id: &str,
         client_obj: Value,
+        user_agent: &str,
+        client_id: &str,
+        client_version: &str,
     ) -> Result<StreamSource, ProviderError> {
         let body = json!({
             "context": {
@@ -251,6 +254,9 @@ impl YoutubeProvider {
         let resp = self
             .http
             .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .header("User-Agent", user_agent)
+            .header("X-YouTube-Client-Name", client_id)
+            .header("X-YouTube-Client-Version", client_version)
             .json(&body)
             .send()
             .await
@@ -417,29 +423,36 @@ impl MusicProvider for YoutubeProvider {
 
         let android_vr = json!({
             "clientName": "ANDROID_VR",
-            "clientVersion": "1.60.19",
+            "clientVersion": "1.61.48",
             "deviceMake": "Oculus",
             "deviceModel": "Quest 3",
+            "androidSdkVersion": 32,
             "osName": "Android",
             "osVersion": "12L",
             "hl": "ru",
             "gl": "RU"
         });
-        if let Ok(stream) = self.fetch_stream_with_client(video_id, android_vr).await {
+        let vr_ua = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+        if let Ok(stream) = self
+            .fetch_stream_with_client(video_id, android_vr, vr_ua, "28", "1.61.48")
+            .await
+        {
             return Ok(stream);
         }
 
         let ios = json!({
             "clientName": "IOS",
-            "clientVersion": "19.29.1",
+            "clientVersion": "20.10.4",
             "deviceMake": "Apple",
             "deviceModel": "iPhone16,2",
-            "osName": "iOS",
-            "osVersion": "17.5.1",
+            "osName": "iPhone",
+            "osVersion": "18.3.2.22D82",
             "hl": "ru",
             "gl": "RU"
         });
-        self.fetch_stream_with_client(video_id, ios).await
+        let ios_ua = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+        self.fetch_stream_with_client(video_id, ios, ios_ua, "5", "20.10.4")
+            .await
     }
 
     async fn get_lyrics(&self, _track_id: &str) -> Result<Option<Lyrics>, ProviderError> {
