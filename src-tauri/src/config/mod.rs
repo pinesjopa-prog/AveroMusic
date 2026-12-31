@@ -18,6 +18,7 @@ pub struct AppearanceSettings {
     pub border_radius: String,
     pub ui_scale: f32,
     pub auto_scale: bool,
+    pub snowfall: bool,
     pub hidden_nav_items: Vec<String>,
 }
 
@@ -33,6 +34,7 @@ impl Default for AppearanceSettings {
             border_radius: "sharp".to_string(),
             ui_scale: 1.05,
             auto_scale: true,
+            snowfall: false,
             hidden_nav_items: Vec::new(),
         }
     }

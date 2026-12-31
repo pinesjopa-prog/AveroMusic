@@ -37,6 +37,7 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
+  Snowflake,
   Square,
   Tag,
   Trash2,
@@ -45,6 +46,7 @@ import {
   X,
 } from "lucide-react";
 import { SettingsView } from "../components/SettingsView";
+import { SnowfallOverlay, TitlebarGarland } from "../components/WinterOverlay";
 import {
   CoverThumb,
   EmptyState,
@@ -488,7 +490,10 @@ function AuthGate() {
 }
 
 export function MainWindow() {
-  const { settings } = useSettingsStore();
+  const { settings, patchSettings } = useSettingsStore();
+  const isWinter =
+    settings.appearance.theme === "winter-night" ||
+    settings.appearance.snowfall;
   const music = useMusicStore();
   const [section, setSection] = useState<SectionId>("home");
   const [playlistModalTrack, setPlaylistModalTrack] = useState<Track | null>(
@@ -776,26 +781,35 @@ export function MainWindow() {
       className="flex h-screen w-screen flex-col overflow-hidden"
       style={{ background: "var(--av-bg)", color: "var(--av-text)" }}
     >
+      {settings.appearance.snowfall && <SnowfallOverlay />}
       {/* Unified custom titlebar */}
       <header
         data-tauri-drag-region
         onDoubleClick={() => invoke("window_toggle_maximize").catch(() => {})}
-        className="flex h-[34px] shrink-0 select-none items-center justify-between border-b"
+        className="relative flex h-[34px] shrink-0 select-none items-center justify-between border-b"
         style={{
           background: "var(--av-sidebar)",
           borderColor: "var(--av-border)",
         }}
       >
+        {isWinter && <TitlebarGarland />}
         <div
           data-tauri-drag-region
           className="flex h-full w-[216px] shrink-0 items-center justify-between border-r px-3.5"
           style={{ borderColor: "var(--av-border)" }}
         >
           <div className="flex items-center gap-2" data-tauri-drag-region>
-            <span
-              className="h-2.5 w-2.5 rounded-[2px]"
-              style={{ background: "var(--av-accent)" }}
-            />
+            {isWinter ? (
+              <Snowflake
+                className="h-3.5 w-3.5 shrink-0"
+                style={{ color: "var(--av-accent)" }}
+              />
+            ) : (
+              <span
+                className="h-2.5 w-2.5 rounded-[2px]"
+                style={{ background: "var(--av-accent)" }}
+              />
+            )}
             <span className="text-[12px] font-semibold tracking-tight">
               AVERO MUSIC
             </span>
@@ -811,6 +825,40 @@ export function MainWindow() {
         <div data-tauri-drag-region className="h-full flex-1" />
 
         <div className="flex h-full shrink-0 items-center">
+          <button
+            type="button"
+            aria-label="Новогодний режим"
+            title={
+              isWinter
+                ? "Выключить новогодний режим"
+                : "Включить новогодний режим"
+            }
+            onClick={() => {
+              if (isWinter) {
+                patchSettings({
+                  appearance: {
+                    theme: "apple-dark",
+                    snowfall: false,
+                    accentColor: "#fa2d48",
+                  },
+                });
+              } else {
+                patchSettings({
+                  appearance: {
+                    theme: "winter-night",
+                    snowfall: true,
+                    accentColor: "#f59e0b",
+                  },
+                });
+              }
+            }}
+            className="flex h-full w-9 cursor-pointer items-center justify-center transition-colors hover:bg-[var(--av-hover)]"
+            style={{
+              color: isWinter ? "var(--av-accent)" : "var(--av-text-muted)",
+            }}
+          >
+            <Snowflake className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             aria-label="Свернуть"

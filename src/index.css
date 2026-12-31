@@ -60,6 +60,69 @@
   --av-pattern-color: rgba(0, 0, 0, 0.04);
 }
 
+[data-theme="winter-night"] {
+  color-scheme: dark;
+  --av-bg: #0b1118;
+  --av-bg-elevated: #111a24;
+  --av-sidebar: #0d141d;
+  --av-player: #0d141d;
+  --av-border: rgba(190, 225, 255, 0.11);
+  --av-border-strong: rgba(190, 225, 255, 0.19);
+  --av-text: #eef5fc;
+  --av-text-muted: #9ab0c7;
+  --av-text-subtle: #738aa3;
+  --av-hover: rgba(190, 225, 255, 0.06);
+  --av-active: rgba(190, 225, 255, 0.11);
+  --av-danger: #fb7185;
+  --av-success: #34d399;
+  --av-accent-soft: color-mix(in srgb, var(--av-accent) 16%, transparent);
+  --av-pattern-color: rgba(190, 225, 255, 0.04);
+}
+
+@keyframes av-snow-fall {
+  0% {
+    transform: translate3d(0, -10px, 0);
+  }
+  50% {
+    transform: translate3d(var(--snow-drift, 14px), 52vh, 0);
+  }
+  100% {
+    transform: translate3d(0, 105vh, 0);
+  }
+}
+
+@keyframes av-garland-glow {
+  0%, 100% {
+    opacity: 0.38;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+.av-snowflake {
+  position: absolute;
+  top: -10px;
+  border-radius: 9999px;
+  background: #e8f3ff;
+  will-change: transform;
+  animation: av-snow-fall linear infinite;
+}
+
+.av-garland-bulb {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  animation: av-garland-glow ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .av-snowflake,
+  .av-garland-bulb {
+    animation: none;
+  }
+}
+
 [data-radius="sharp"] {
   --av-radius: 3px;
   --av-radius-lg: 4px;

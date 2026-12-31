@@ -37,6 +37,7 @@ const THEMES: { id: ThemeId; label: string; swatch: string }[] = [
   { id: "apple-dark", label: "Apple Dark", swatch: "#111113" },
   { id: "obsidian", label: "Obsidian", swatch: "#080809" },
   { id: "slate-light", label: "Slate Light", swatch: "#f4f4f6" },
+  { id: "winter-night", label: "Зимняя ночь ❄", swatch: "#0b1118" },
 ];
 
 const ACCENTS = [
@@ -284,7 +285,7 @@ export function SettingsView() {
           <>
             <div className="av-surface p-4">
               <div className="mb-2.5 text-[12px] font-medium">Тема</div>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {THEMES.map((t) => {
                   const active = appearance.theme === t.id;
                   return (
@@ -312,6 +313,17 @@ export function SettingsView() {
                     </button>
                   );
                 })}
+              </div>
+              <div
+                className="mt-2.5 border-t pt-1"
+                style={{ borderColor: "var(--av-border)" }}
+              >
+                <Toggle
+                  checked={appearance.snowfall}
+                  onChange={(v) => applyPatch({ appearance: { snowfall: v } })}
+                  label="Снег в интерфейсе ❄"
+                  description="Лёгкий снегопад и новогодняя гирлянда в шапке окна."
+                />
               </div>
             </div>
 
@@ -1194,7 +1206,7 @@ export function SettingsView() {
                     className="mt-0.5 text-[11px]"
                     style={{ color: "var(--av-text-muted)" }}
                   >
-                    Текущая версия: v{updateState.info?.currentVersion ?? "0.4.0"}
+                    Текущая версия: v{updateState.info?.currentVersion ?? "0.4.1"}
                   </div>
                 </div>
                 <button

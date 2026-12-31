@@ -1,4 +1,4 @@
-export type ThemeId = "apple-dark" | "obsidian" | "slate-light";
+export type ThemeId = "apple-dark" | "obsidian" | "slate-light" | "winter-night";
 export type BackgroundPattern = "none" | "dots" | "grid" | "diagonal" | "noise";
 export type FontFamily = "system" | "inter" | "segoe" | "mono";
 export type Density = "compact" | "comfortable";
@@ -15,6 +15,7 @@ export interface AppearanceSettings {
   borderRadius: BorderRadius;
   uiScale: number;
   autoScale: boolean;
+  snowfall: boolean;
   hiddenNavItems: string[];
 }
 
@@ -58,6 +59,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     borderRadius: "sharp",
     uiScale: 1.05,
     autoScale: true,
+    snowfall: false,
     hiddenNavItems: [],
   },
   content: {
